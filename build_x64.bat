@@ -1,0 +1,76 @@
+@echo off
+setlocal
+set "PROJ=%~dp0"
+if "%PROJ:~-1%"=="\" set "PROJ=%PROJ:~0,-1%"
+set "BUILD=%PROJ%\build\x64"
+set "OUT=%PROJ%\dist"
+if not exist "%BUILD%" mkdir "%BUILD%"
+if not exist "%OUT%" mkdir "%OUT%"
+
+set "VCVARS64="
+for %%P in (
+    "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+    "C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Auxiliary\Build\vcvars64.bat"
+    "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+    "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+    "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
+    "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+    "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
+) do (
+    if exist %%P set "VCVARS64=%%~P"
+)
+
+if "%VCVARS64%"=="" (
+    echo [ERROR] Could not locate Visual Studio vcvars64.bat
+    exit /b 1
+)
+
+call "%VCVARS64%" >nul
+
+if not exist "%PROJ%\third_party\md4c\src\md4c.c" (
+    echo [ERROR] Missing third_party\md4c submodule.
+    echo         Run: git submodule update --init --recursive
+    exit /b 1
+)
+
+echo [1/3] Compiling resources (x64)...
+rc /nologo /fo "%BUILD%\resource.res" "%PROJ%\src\resource_x64.rc"
+if errorlevel 1 exit /b 1
+
+echo [2/3] Compiling C sources (x64, Zero-CRT, Windows XP x64 5.02)...
+cl /nologo /c /O2 /Oi /GS- /W3 /utf-8 /DUNICODE /D_UNICODE /DMD4C_USE_UTF8 /DWIN32_LEAN_AND_MEAN /D_WIN32_WINNT=0x0502 /DWINVER=0x0502 ^
+    /I "%PROJ%\src" /I "%PROJ%\third_party\md4c\src" /Fo"%BUILD%\\" ^
+    "%PROJ%\third_party\md4c\src\md4c.c" ^
+    "%PROJ%\third_party\md4c\src\entity.c" ^
+    "%PROJ%\src\xp_crt.c" ^
+    "%PROJ%\src\i18n.c" ^
+    "%PROJ%\src\syntax.c" ^
+    "%PROJ%\src\md_doc.c" ^
+    "%PROJ%\src\theme.c" ^
+    "%PROJ%\src\math_render.c" ^
+    "%PROJ%\src\layout.c" ^
+    "%PROJ%\src\render.c" ^
+    "%PROJ%\src\main.c"
+if errorlevel 1 exit /b 1
+
+echo [3/3] Linking ShinkouMDReader_x64.exe (Subsystem 5.02, Zero-CRT)...
+link /nologo /NODEFAULTLIB /MANIFEST:NO /SUBSYSTEM:WINDOWS,5.02 /OSVERSION:5.02 /ENTRY:WinMainCRTStartup /OPT:REF /OPT:ICF /RELEASE ^
+    /OUT:"%OUT%\ShinkouMDReader_x64.exe" ^
+    "%BUILD%\md4c.obj" ^
+    "%BUILD%\entity.obj" ^
+    "%BUILD%\xp_crt.obj" ^
+    "%BUILD%\i18n.obj" ^
+    "%BUILD%\syntax.obj" ^
+    "%BUILD%\md_doc.obj" ^
+    "%BUILD%\theme.obj" ^
+    "%BUILD%\math_render.obj" ^
+    "%BUILD%\layout.obj" ^
+    "%BUILD%\render.obj" ^
+    "%BUILD%\main.obj" ^
+    "%BUILD%\resource.res" ^
+    kernel32.lib user32.lib gdi32.lib comdlg32.lib shell32.lib
+if errorlevel 1 exit /b 1
+
+echo [OK] Built "%OUT%\ShinkouMDReader_x64.exe"
+dir "%OUT%\ShinkouMDReader_x64.exe"
+endlocal

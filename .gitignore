@@ -1,0 +1,37 @@
+# Build artifacts
+build/
+*.obj
+*.res
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.zip
+
+# Keep runtime sample assets in dist/, ignore built binaries & old readme
+dist/*.exe
+dist/*.zip
+dist/README.md
+
+# Upstream third-party full font binaries (kept by link + subset script only)
+third_party/fonts/*.ttf
+third_party/fonts/*.otf
+third_party/fonts/OFL.txt
+
+# Generated test outputs & large generated benchmark fixture
+tests/*.bmp
+tests/snap_*.png
+tests/v2_*.png
+tests/demo_export.html
+tests/exported_en.lang
+tests/stress_1mb.md
+
+# OS / IDE / Python cache
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+Thumbs.db
+.DS_Store
