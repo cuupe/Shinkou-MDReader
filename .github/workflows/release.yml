@@ -1,0 +1,119 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.0)'
+        required: true
+        default: 'v2.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (with MD4C submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build 32-bit Windows XP (5.01 IA-32) binary
+        shell: cmd
+        run: build.bat
+
+      - name: Build 64-bit Windows XP x64 (5.02) binary
+        shell: cmd
+        run: build_x64.bat
+
+      - name: Package release assets and checksums
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { $env:GITHUB_REF_NAME }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          New-Item -ItemType Directory -Force -Path release_out, stage_x86, stage_x64 | Out-Null
+
+          # Standalone executables
+          Copy-Item dist\ShinkouMDReader.exe release_out\ShinkouMDReader.exe
+          Copy-Item dist\ShinkouMDReader_x64.exe release_out\ShinkouMDReader_x64.exe
+
+          # Portable 32-bit package (Windows XP SP0/SP2/SP3 ~ Windows 11, 32-bit & 64-bit)
+          Copy-Item dist\ShinkouMDReader.exe stage_x86\
+          Copy-Item README.md stage_x86\
+          Copy-Item third_party\fonts\LICENSE_STIX stage_x86\
+          Copy-Item -Recurse dist\lang stage_x86\lang
+          Copy-Item -Recurse dist\fonts stage_x86\fonts
+          Compress-Archive -Path stage_x86\* -DestinationPath "release_out\ShinkouMDReader-$tag-win32-xp.zip" -Force
+
+          # Portable 64-bit package (Windows XP x64 ~ Windows 11 x64)
+          Copy-Item dist\ShinkouMDReader_x64.exe stage_x64\
+          Copy-Item README.md stage_x64\
+          Copy-Item third_party\fonts\LICENSE_STIX stage_x64\
+          Copy-Item -Recurse dist\lang stage_x64\lang
+          Copy-Item -Recurse dist\fonts stage_x64\fonts
+          Compress-Archive -Path stage_x64\* -DestinationPath "release_out\ShinkouMDReader-$tag-win64.zip" -Force
+
+          # SHA-256 checksums
+          $files = @(
+            "ShinkouMDReader.exe",
+            "ShinkouMDReader_x64.exe",
+            "ShinkouMDReader-$tag-win32-xp.zip",
+            "ShinkouMDReader-$tag-win64.zip"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash "release_out\$f" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $f"
+          }
+          $lines | Set-Content -Path release_out\SHA256SUMS.txt -Encoding ascii
+
+          $notes = @'
+          # Shinkou MDReader __TAG__
+
+          零外部运行时依赖、兼容 **Windows XP (SP0/SP2/SP3) 至 Windows 11** 的极速原生 Win32 Markdown 阅读与编辑器。
+
+          ## 下载说明
+
+          | 文件 | 适用系统 | 说明 |
+          | :--- | :--- | :--- |
+          | `ShinkouMDReader.exe` / `ShinkouMDReader-__TAG__-win32-xp.zip` | **Windows XP (5.01) ~ Windows 11（32/64 位通吃）** | 推荐全平台便携版，纯 `IA-32`（不要求 SSE2），Zero-CRT |
+          | `ShinkouMDReader_x64.exe` / `ShinkouMDReader-__TAG__-win64.zip` | **Windows XP x64 (5.02) ~ Windows 11 x64** | 64 位原生版，适合现代 64 位系统与超大文档 |
+
+          ## 核心特性
+
+          - **完整解析**：基于 [MD4C](https://github.com/mity/md4c)（MIT，CommonMark 0.31.2 + GFM），支持表格、任务列表、GitHub 提示块、脚注、2,125 个 HTML5 实体、YAML Frontmatter、语法高亮及本地图片。
+          - **原生 2D LaTeX 数学公式 + 内置 `XPMath` 字体**：内嵌源自 [STIX Fonts](https://github.com/stipub/stixfonts)（SIL OFL 1.1）的精简 TrueType 数学符号字体，通过 `AddFontMemResourceEx` 私有加载，配合 `GetGlyphIndicesW` 缺字回退，彻底解决早期 Windows XP 公式与符号显示方框问题。
+          - **单行原生菜单栏 + 侧边栏收纳 + 目录树折叠**：所有快捷操作直接右对齐集成在原生 Win32 菜单栏，无冗余工具栏行。
+          - **内置 Markdown 编辑器与分栏实时预览**：支持阅读 / 分栏编辑 / 全屏编辑三种模式、140ms 防抖同步渲染、未保存提醒与 HTML5 导出。
+          - **完整多语言包系统**：内置简体中文、繁體中文、English、日本語，支持外部 UTF-8 `.lang` 语言包热加载与模板导出。
+          '@
+          $notes.Replace('__TAG__', $tag) | Set-Content -Path release_notes.md -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $assets = @(
+            "release_out\ShinkouMDReader.exe",
+            "release_out\ShinkouMDReader_x64.exe",
+            "release_out\ShinkouMDReader-$tag-win32-xp.zip",
+            "release_out\ShinkouMDReader-$tag-win64.zip",
+            "release_out\SHA256SUMS.txt"
+          )
+          $exists = $false
+          gh release view "$tag" *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          if ($exists) {
+            gh release edit "$tag" --title "Shinkou MDReader $tag" --notes-file release_notes.md
+            gh release upload "$tag" @assets --clobber
+          } else {
+            gh release create "$tag" @assets --title "Shinkou MDReader $tag" --notes-file release_notes.md
+          }

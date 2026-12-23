@@ -21,6 +21,15 @@ for %%P in (
 )
 
 if "%VCVARS64%"=="" (
+    set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+    if exist "%VSWHERE%" (
+        for /f "usebackq tokens=*" %%I in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+            if exist "%%I\VC\Auxiliary\Build\vcvars64.bat" set "VCVARS64=%%I\VC\Auxiliary\Build\vcvars64.bat"
+        )
+    )
+)
+
+if "%VCVARS64%"=="" (
     echo [ERROR] Could not locate Visual Studio vcvars64.bat
     exit /b 1
 )
