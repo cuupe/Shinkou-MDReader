@@ -13,6 +13,7 @@ build/
 # Keep runtime sample assets in dist/, ignore built binaries & old readme
 dist/*.exe
 dist/*.zip
+dist/*.ini
 dist/README.md
 
 # Upstream third-party full font binaries (kept by link + subset script only)
@@ -22,8 +23,12 @@ third_party/fonts/OFL.txt
 
 # Generated test outputs & large generated benchmark fixture
 tests/*.bmp
+tests/*.mdnote
 tests/snap_*.png
 tests/v2_*.png
+tests/v3_*.png
+tests/v4_*.png
+tests/test_bg_wallpaper.png
 tests/demo_export.html
 tests/exported_en.lang
 tests/stress_1mb.md

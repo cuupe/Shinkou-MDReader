@@ -419,6 +419,54 @@ const Theme* theme_get(ThemeId id) {
     return &g_themes[id];
 }
 
+static COLORREF blend_rgb(COLORREF a, COLORREF b, int weight_b_pct) {
+    int wa = 100 - weight_b_pct;
+    int r = (GetRValue(a) * wa + GetRValue(b) * weight_b_pct) / 100;
+    int g = (GetGValue(a) * wa + GetGValue(b) * weight_b_pct) / 100;
+    int bl = (GetBValue(a) * wa + GetBValue(b) * weight_b_pct) / 100;
+    if (r < 0) r = 0; else if (r > 255) r = 255;
+    if (g < 0) g = 0; else if (g > 255) g = 255;
+    if (bl < 0) bl = 0; else if (bl > 255) bl = 255;
+    return RGB(r, g, bl);
+}
+
+void theme_build_effective(Theme* out, ThemeId base_id,
+                           int has_custom_bg, COLORREF custom_bg,
+                           int has_custom_fg, COLORREF custom_fg) {
+    const Theme* base = theme_get(base_id);
+    if (has_custom_bg) {
+        int lum = (GetRValue(custom_bg) * 299 + GetGValue(custom_bg) * 587 + GetBValue(custom_bg) * 114) / 1000;
+        int want_dark = (lum < 128) ? 1 : 0;
+        if (want_dark != base->is_dark) {
+            base = theme_get(want_dark ? THEME_DARK : THEME_LIGHT);
+        }
+    }
+    *out = *base;
+    if (has_custom_bg) {
+        COLORREF shade = out->is_dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
+        out->bg             = custom_bg;
+        out->code_bg        = blend_rgb(custom_bg, shade, out->is_dark ? 7 : 5);
+        out->code_hdr_bg    = blend_rgb(custom_bg, shade, out->is_dark ? 11 : 9);
+        out->inline_code_bg = blend_rgb(custom_bg, shade, out->is_dark ? 12 : 8);
+        out->quote_bg       = blend_rgb(custom_bg, shade, out->is_dark ? 6 : 4);
+        out->math_bg        = blend_rgb(custom_bg, shade, out->is_dark ? 6 : 4);
+        out->fm_bg          = blend_rgb(custom_bg, shade, out->is_dark ? 7 : 5);
+        out->tbl_hdr_bg     = blend_rgb(custom_bg, shade, out->is_dark ? 10 : 7);
+        out->tbl_zebra_bg   = blend_rgb(custom_bg, shade, out->is_dark ? 5 : 3);
+        out->code_border    = blend_rgb(custom_bg, shade, out->is_dark ? 20 : 18);
+        out->math_border    = blend_rgb(custom_bg, shade, out->is_dark ? 20 : 18);
+        out->fm_border      = blend_rgb(custom_bg, shade, out->is_dark ? 20 : 18);
+        out->tbl_border     = blend_rgb(custom_bg, shade, out->is_dark ? 22 : 20);
+        out->hr             = blend_rgb(custom_bg, shade, out->is_dark ? 20 : 16);
+    }
+    if (has_custom_fg) {
+        out->fg       = custom_fg;
+        out->heading  = custom_fg;
+        out->fg_muted = blend_rgb(custom_fg, out->bg, 34);
+        out->quote_fg = blend_rgb(custom_fg, out->bg, 22);
+    }
+}
+
 /* Font existence probe via EnumFontFamiliesExW (XP SP0+ compatible!) */
 static int CALLBACK enum_font_cb(const LOGFONTW* lf, const TEXTMETRICW* tm, DWORD type, LPARAM lp) {
     (void)lf; (void)tm; (void)type;
@@ -500,6 +548,10 @@ void font_cache_free(FontCache* fc) {
             DeleteObject(fc->entries[i].hfont);
             fc->entries[i].hfont = NULL;
         }
+        if (fc->entries[i].sym_cache) {
+            xp_free(fc->entries[i].sym_cache);
+            fc->entries[i].sym_cache = NULL;
+        }
     }
     fc->count = 0;
 }
@@ -577,8 +629,39 @@ const CachedFont* font_cache_get(FontCache* fc, HDC hdc, int family, int logical
         e->tm_height     = tm.tmHeight > 0 ? tm.tmHeight : px;
         e->tm_ascent     = tm.tmAscent > 0 ? tm.tmAscent : (px * 4 / 5);
         e->tm_ave_char_w = tm.tmAveCharWidth > 0 ? tm.tmAveCharWidth : (px / 2);
+        e->sym_cache     = NULL;
         return e;
     }
+}
+
+int cached_font_needs_math_fb(const CachedFont* cf, HDC hdc, WCHAR c) {
+    int idx;
+    CachedFont* mcf = (CachedFont*)cf;
+    uint8_t state;
+    if (!mcf) return 0;
+    if (c >= 0x0370 && c <= 0x03FF) {
+        idx = (int)(c - 0x0370);
+    } else if (c >= 0x2010 && c <= 0x2AFF) {
+        idx = 144 + (int)(c - 0x2010);
+    } else {
+        return 0;
+    }
+    if (!mcf->sym_cache) {
+        /* 2944 entries * 2 bits = 736 bytes */
+        mcf->sym_cache = (uint8_t*)xp_calloc(736, 1);
+        if (!mcf->sym_cache) {
+            WORD gi = 0xFFFF;
+            return (GetGlyphIndicesW(hdc, &c, 1, &gi, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR || gi == 0xFFFF) ? 1 : 0;
+        }
+    }
+    state = (uint8_t)((mcf->sym_cache[idx >> 2] >> ((idx & 3) * 2)) & 3u);
+    if (state == 0) {
+        WORD gi = 0xFFFF;
+        int miss = (GetGlyphIndicesW(hdc, &c, 1, &gi, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR || gi == 0xFFFF) ? 1 : 0;
+        state = miss ? 2u : 1u;
+        mcf->sym_cache[idx >> 2] |= (uint8_t)(state << ((idx & 3) * 2));
+    }
+    return (state == 2u) ? 1 : 0;
 }
 
 const CachedFont* font_cache_for_run(FontCache* fc, HDC hdc, uint32_t style, int heading_level, int is_ui) {

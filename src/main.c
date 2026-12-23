@@ -2,8 +2,10 @@
 #include "md_doc.h"
 #include "theme.h"
 #include "layout.h"
+#include "math_render.h"
 #include "render.h"
 #include "i18n.h"
+#include "config.h"
 #include "demo_md.h"
 
 #include <commdlg.h>
@@ -12,6 +14,39 @@
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
 #endif
+#ifndef WM_UAHDRAWMENU
+#define WM_UAHDRAWMENU 0x0091
+#endif
+#ifndef WM_UAHDRAWMENUITEM
+#define WM_UAHDRAWMENUITEM 0x0092
+#endif
+#ifndef ODS_HOTLIGHT
+#define ODS_HOTLIGHT 0x0040
+#endif
+#ifndef ODS_NOACCEL
+#define ODS_NOACCEL 0x0100
+#endif
+#ifndef DT_HIDEPREFIX
+#define DT_HIDEPREFIX 0x00100000
+#endif
+
+typedef struct XpUahMenu {
+    HMENU hmenu;
+    HDC   hdc;
+    DWORD dwFlags;
+} XpUahMenu;
+
+typedef struct MenuEntry {
+    WCHAR    text[96];
+    uint8_t  is_top;
+    uint8_t  is_sep;
+    uint8_t  is_popup;
+    uint8_t  has_swatch;
+    COLORREF swatch_col;
+} MenuEntry;
+
+#define MENU_ENTRY_MAX 288
+#define CTX_ENTRY_MAX  128
 #ifndef WM_XBUTTONDOWN
 #define WM_XBUTTONDOWN 0x020B
 #endif
@@ -88,14 +123,95 @@ enum {
 
     IDM_HELP_ABOUT = 1501,
 
-    /* Direct 1-click quick items on the native Win32 Menu Bar (right-aligned) */
-    IDM_BAR_OPEN = 1601,
-    IDM_BAR_SAVE,
-    IDM_BAR_READ,
-    IDM_BAR_SPLIT,
-    IDM_BAR_EDIT,
-    IDM_BAR_THEME,
-    IDM_BAR_FIND,
+    /* Reading Annotation Menu (ephemeral unless explicitly saved to .mdnote) */
+    IDM_ANNO_TOOL_SELECT = 1601,
+    IDM_ANNO_TOOL_HIGHLIGHT,
+    IDM_ANNO_TOOL_PEN,
+    IDM_ANNO_TOOL_MARKER,
+    IDM_ANNO_TOOL_ERASER,
+    IDM_ANNO_TOOL_EYEDROPPER,
+    IDM_ANNO_AUTO_ALIGN,
+    IDM_ANNO_HL_APPLY,
+    IDM_ANNO_FG_APPLY,
+    IDM_ANNO_UNDERLINE_APPLY,
+    IDM_ANNO_WAVY_APPLY,
+    IDM_ANNO_STRIKE_APPLY,
+    IDM_ANNO_HL_REMOVE,
+    IDM_ANNO_HL_REMOVE_HERE,
+    IDM_ANNO_HL_YELLOW,
+    IDM_ANNO_HL_GREEN,
+    IDM_ANNO_HL_BLUE,
+    IDM_ANNO_HL_PINK,
+    IDM_ANNO_HL_PURPLE,
+    IDM_ANNO_HL_CUSTOM,
+    IDM_ANNO_FG_RED,
+    IDM_ANNO_FG_BLUE,
+    IDM_ANNO_FG_GREEN,
+    IDM_ANNO_FG_ORANGE,
+    IDM_ANNO_FG_PURPLE,
+    IDM_ANNO_FG_GRAY,
+    IDM_ANNO_FG_CUSTOM_TEXT,
+    IDM_ANNO_PEN_RED,
+    IDM_ANNO_PEN_ORANGE,
+    IDM_ANNO_PEN_YELLOW,
+    IDM_ANNO_PEN_GREEN,
+    IDM_ANNO_PEN_BLUE,
+    IDM_ANNO_PEN_PURPLE,
+    IDM_ANNO_PEN_CUSTOM,
+    IDM_ANNO_WIDTH_THIN,
+    IDM_ANNO_WIDTH_MED,
+    IDM_ANNO_WIDTH_THICK,
+    IDM_ANNO_WIDTH_MARKER,
+    IDM_ANNO_BG_CUSTOM,
+    IDM_ANNO_FG_CUSTOM,
+    IDM_ANNO_BG_GREEN,
+    IDM_ANNO_BG_CREAM,
+    IDM_ANNO_BG_GRAY,
+    IDM_ANNO_BG_NAVY,
+    IDM_ANNO_BG_RESET,
+    IDM_ANNO_BG_IMG_PICK,
+    IDM_ANNO_BG_IMG_CLEAR,
+    IDM_ANNO_BGFIT_COVER,
+    IDM_ANNO_BGFIT_CONTAIN,
+    IDM_ANNO_BGFIT_STRETCH,
+    IDM_ANNO_BGFIT_TILE,
+    IDM_ANNO_BGFIT_CENTER,
+    IDM_ANNO_BG_AUTO_PROC,
+    IDM_ANNO_BG_OP_20,
+    IDM_ANNO_BG_OP_35,
+    IDM_ANNO_BG_OP_55,
+    IDM_ANNO_BG_OP_80,
+    IDM_ANNO_BG_OP_100,
+    IDM_ANNO_UNDO,
+    IDM_ANNO_REDO,
+    IDM_ANNO_CLEAR_STROKES,
+    IDM_ANNO_CLEAR_HL,
+    IDM_ANNO_CLEAR_ALL,
+    IDM_ANNO_SAVE_NOTE,
+    IDM_ANNO_IMPORT_NOTE,
+
+    /* Context-menu 1-click direct apply & eyedropper target assignment */
+    IDM_CTX_FIND_SEL = 1701,
+    IDM_CTX_OPEN_LINK,
+    IDM_CTX_COPY_CODE,
+    IDM_CTX_HL_YELLOW,
+    IDM_CTX_HL_GREEN,
+    IDM_CTX_HL_BLUE,
+    IDM_CTX_HL_PINK,
+    IDM_CTX_HL_PURPLE,
+    IDM_CTX_HL_CUSTOM_APPLY,
+    IDM_CTX_FG_RED,
+    IDM_CTX_FG_BLUE,
+    IDM_CTX_FG_GREEN,
+    IDM_CTX_FG_ORANGE,
+    IDM_CTX_FG_PURPLE,
+    IDM_CTX_FG_GRAY,
+    IDM_CTX_FG_CUSTOM_APPLY,
+    IDM_EYEDROP_SET_PEN,
+    IDM_EYEDROP_SET_HL,
+    IDM_EYEDROP_SET_FG,
+    IDM_EYEDROP_SET_BG,
+    IDM_EYEDROP_COPY_HEX,
 
     IDC_FIND_EDIT = 2001,
     IDC_FIND_PREV,
@@ -136,18 +252,30 @@ typedef struct AppState {
     HFONT         hfont_editor;
     HBRUSH        hbr_editor;
     COLORREF      editor_bg_col;
+    HBRUSH        hbr_menubar;
+    HBRUSH        hbr_menupopup;
+    HBRUSH        hbr_find_edit;
+    COLORREF      find_edit_bg_col;
+    MenuEntry     menu_entries[MENU_ENTRY_MAX];
+    int           menu_entry_count;
+    MenuEntry     ctx_entries[CTX_ENTRY_MAX];
+    int           ctx_entry_count;
 
     int           dpi;
     int           zoom_pct;
     ThemeId       theme_id;
     int           show_sidebar;
     int           sidebar_w;
+    int           init_sidebar_w_96;
+    int           init_use_builtin_math;
     int           wide_mode;
     int           source_mode;
     int           auto_reload;
     int           show_find;
     EditMode      edit_mode;
     int           edit_split_pct; /* 20..80 */
+    int           config_ready;
+    WCHAR         custom_lang_path[MAX_PATH];
 
     /* Current file state */
     WCHAR         file_path[MAX_PATH];
@@ -166,6 +294,18 @@ typedef struct AppState {
     RenderSurface surf_doc;
     RenderSurface surf_side;
     RenderSurface surf_status;
+    RenderSurface surf_badge;
+    RenderBgCache bg_cache;
+    int           doc_dirty;
+    int           doc_dirty_full;
+    RECT          doc_dirty_rc;
+    int           layout_valid;
+    int           layout_wide_mode;
+    int           last_active_toc;
+    RECT          active_stroke_rc;
+    int           has_active_stroke_rc;
+    RECT          last_eyedrop_rc;
+    int           has_last_eyedrop_rc;
 
     /* Collapsible TOC tree state */
     uint8_t*      toc_collapsed;
@@ -174,6 +314,9 @@ typedef struct AppState {
     /* Interaction state */
     int           scroll_y;
     int           side_scroll_y;
+    int           hover_vscroll;
+    int           dragging_vscroll;
+    int           vscroll_drag_off;
     int           hover_vis_toc;
     int           hover_side_btn;
     int           dragging_split;   /* 0=none, 1=sidebar splitter, 2=editor splitter */
@@ -186,7 +329,22 @@ typedef struct AppState {
     int32_t       hover_copy_blk;
     int32_t       copied_blk;
     int32_t       ctx_link_idx;
+    int32_t       ctx_code_blk;
+    int           ctx_flat_valid;
+    uint32_t      ctx_flat_pos;
     POINT         down_pt;
+
+    /* Ephemeral reading annotations & .mdnote state */
+    AnnoDoc       anno;
+    int           drawing_stroke;
+    int           erasing_anno;
+    int           erased_in_drag;
+    int           eyedrop_hover;
+    int           eyedrop_x;
+    int           eyedrop_y;
+    COLORREF      eyedrop_col;
+    COLORREF      picked_col;
+    COLORREF      custom_colors[16];
 
     /* Search state */
     FindMatch*    matches;
@@ -217,6 +375,25 @@ static void update_menu_checks(AppState* app);
 static void sync_editor_from_buffer(AppState* app);
 static int  sync_buffer_from_editor(AppState* app);
 static int  save_current_file(AppState* app, int force_dialog);
+static void save_app_config(AppState* app);
+
+static void invalidate_doc_full(AppState* app) {
+    app->doc_dirty = 1;
+    app->doc_dirty_full = 1;
+    if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, NULL, FALSE);
+}
+
+static void invalidate_doc_rect(AppState* app, const RECT* rc) {
+    if (!rc || rc->right <= rc->left || rc->bottom <= rc->top) return;
+    if (!app->doc_dirty) {
+        app->doc_dirty = 1;
+        app->doc_dirty_full = 0;
+        app->doc_dirty_rc = *rc;
+    } else if (!app->doc_dirty_full) {
+        UnionRect(&app->doc_dirty_rc, &app->doc_dirty_rc, rc);
+    }
+    if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, rc, FALSE);
+}
 
 /* =========================================================================
  * Clipboard Helper
@@ -263,6 +440,11 @@ static int get_splitter_w(const AppState* app) {
 static int get_rail_w(const AppState* app) {
     int w = MulDiv(28, app->dpi, 96);
     return w < 24 ? 24 : w;
+}
+
+static int get_doc_scrollbar_w(const AppState* app) {
+    int w = MulDiv(13, app->dpi, 96);
+    return w < 10 ? 10 : w;
 }
 
 static int get_sidebar_item_h(const AppState* app) {
@@ -313,179 +495,600 @@ static void recreate_ui_fonts(AppState* app) {
 }
 
 /* =========================================================================
- * Menu Builder (Dynamically Rebuilt on Language Switch!)
+ * Fully Themed Owner-Drawn Menu Bar & Popup Menus (XP 5.01 ~ Windows 11)
  * ========================================================================= */
-static HMENU create_main_menu(void) {
+static MenuEntry* alloc_menu_entry(MenuEntry* pool, int* count, int cap,
+                                   const WCHAR* text, int is_top, int is_sep, int is_popup,
+                                   int has_swatch, COLORREF swatch_col) {
+    MenuEntry* e;
+    if (*count >= cap) return NULL;
+    e = &pool[(*count)++];
+    e->text[0]    = 0;
+    if (text) xp_wcscpy_s(e->text, 96, text);
+    e->is_top     = (uint8_t)is_top;
+    e->is_sep     = (uint8_t)is_sep;
+    e->is_popup   = (uint8_t)is_popup;
+    e->has_swatch = (uint8_t)has_swatch;
+    e->swatch_col = swatch_col;
+    return e;
+}
+
+static void menu_add_item(AppState* app, HMENU hm, UINT id, const WCHAR* text, int is_top, HMENU sub) {
+    MenuEntry* e = alloc_menu_entry(app->menu_entries, &app->menu_entry_count, MENU_ENTRY_MAX,
+                                    text, is_top, 0, sub ? 1 : 0, 0, 0);
+    if (e) {
+        AppendMenuW(hm, MF_OWNERDRAW | (sub ? MF_POPUP : 0),
+                    sub ? (UINT_PTR)sub : (UINT_PTR)id, (LPCWSTR)e);
+    } else {
+        AppendMenuW(hm, sub ? MF_POPUP : MF_STRING,
+                    sub ? (UINT_PTR)sub : (UINT_PTR)id, text);
+    }
+}
+
+static void menu_add_color(AppState* app, HMENU hm, UINT id, const WCHAR* text, COLORREF col) {
+    MenuEntry* e = alloc_menu_entry(app->menu_entries, &app->menu_entry_count, MENU_ENTRY_MAX,
+                                    text, 0, 0, 0, 1, col);
+    if (e) AppendMenuW(hm, MF_OWNERDRAW, id, (LPCWSTR)e);
+    else   AppendMenuW(hm, MF_STRING, id, text);
+}
+
+static void menu_add_sep(AppState* app, HMENU hm) {
+    MenuEntry* e = alloc_menu_entry(app->menu_entries, &app->menu_entry_count, MENU_ENTRY_MAX,
+                                    L"", 0, 1, 0, 0, 0);
+    if (e) AppendMenuW(hm, MF_OWNERDRAW | MF_SEPARATOR, 0, (LPCWSTR)e);
+    else   AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+}
+
+static void ctx_add_item(AppState* app, HMENU hm, UINT id, const WCHAR* text, UINT extra_flags) {
+    MenuEntry* e = alloc_menu_entry(app->ctx_entries, &app->ctx_entry_count, CTX_ENTRY_MAX,
+                                    text, 0, 0, 0, 0, 0);
+    if (e) AppendMenuW(hm, MF_OWNERDRAW | extra_flags, id, (LPCWSTR)e);
+    else   AppendMenuW(hm, MF_STRING | extra_flags, id, text);
+}
+
+static void ctx_add_color(AppState* app, HMENU hm, UINT id, const WCHAR* text, COLORREF col, UINT extra_flags) {
+    MenuEntry* e = alloc_menu_entry(app->ctx_entries, &app->ctx_entry_count, CTX_ENTRY_MAX,
+                                    text, 0, 0, 0, 1, col);
+    if (e) AppendMenuW(hm, MF_OWNERDRAW | extra_flags, id, (LPCWSTR)e);
+    else   AppendMenuW(hm, MF_STRING | extra_flags, id, text);
+}
+
+static void ctx_add_sub(AppState* app, HMENU hm, HMENU sub, const WCHAR* text) {
+    MenuEntry* e = alloc_menu_entry(app->ctx_entries, &app->ctx_entry_count, CTX_ENTRY_MAX,
+                                    text, 0, 0, 1, 0, 0);
+    if (e) AppendMenuW(hm, MF_OWNERDRAW | MF_POPUP, (UINT_PTR)sub, (LPCWSTR)e);
+    else   AppendMenuW(hm, MF_POPUP, (UINT_PTR)sub, text);
+}
+
+static void ctx_add_sep(AppState* app, HMENU hm) {
+    MenuEntry* e = alloc_menu_entry(app->ctx_entries, &app->ctx_entry_count, CTX_ENTRY_MAX,
+                                    L"", 0, 1, 0, 0, 0);
+    if (e) AppendMenuW(hm, MF_OWNERDRAW | MF_SEPARATOR, 0, (LPCWSTR)e);
+    else   AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+}
+
+static void apply_menu_theme(AppState* app) {
+    const Theme* th = theme_get(app->theme_id);
+    MENUINFO mi;
+    int i, cnt;
+
+    if (app->hbr_menubar)   DeleteObject(app->hbr_menubar);
+    if (app->hbr_menupopup) DeleteObject(app->hbr_menupopup);
+    app->hbr_menubar   = CreateSolidBrush(th->status_bg);
+    app->hbr_menupopup = CreateSolidBrush(th->sidebar_bg);
+
+    if (!app->hmenu) return;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize  = sizeof(mi);
+    mi.fMask   = MIM_BACKGROUND;
+    mi.hbrBack = app->hbr_menubar;
+    SetMenuInfo(app->hmenu, &mi);
+
+    mi.fMask   = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
+    mi.hbrBack = app->hbr_menupopup;
+    cnt = GetMenuItemCount(app->hmenu);
+    for (i = 0; i < cnt; i++) {
+        HMENU sub = GetSubMenu(app->hmenu, i);
+        if (sub) SetMenuInfo(sub, &mi);
+    }
+    if (app->hwnd_main) {
+        DrawMenuBar(app->hwnd_main);
+    }
+}
+
+static void paint_menubar_nc_chrome(const AppState* app, HWND hwnd) {
+    MENUBARINFO mbi;
+    RECT wrc;
+    POINT c0;
+    HDC wdc;
+    const Theme* th;
+    int bar_l, bar_r, bar_b, client_t;
+
+    if (!app || !hwnd || !app->hmenu) return;
+    memset(&mbi, 0, sizeof(mbi));
+    mbi.cbSize = sizeof(mbi);
+    if (!GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi)) return;
+    if (!GetWindowRect(hwnd, &wrc)) return;
+
+    c0.x = 0; c0.y = 0;
+    ClientToScreen(hwnd, &c0);
+    bar_l    = mbi.rcBar.left   - wrc.left;
+    bar_r    = mbi.rcBar.right  - wrc.left;
+    bar_b    = mbi.rcBar.bottom - wrc.top;
+    client_t = c0.y - wrc.top;
+    if (bar_r <= bar_l) return;
+
+    th = theme_get(app->theme_id);
+    wdc = GetWindowDC(hwnd);
+    if (!wdc) return;
+
+    /* Cover the bright 1px OS separator strip directly below the menu bar on Win7/10/11 & XP */
+    {
+        RECT lrc;
+        HBRUSH br = CreateSolidBrush(th->status_border);
+        lrc.left   = bar_l;
+        lrc.right  = bar_r;
+        lrc.top    = (client_t > bar_b) ? bar_b : (bar_b - 1);
+        lrc.bottom = (client_t > bar_b) ? client_t : bar_b;
+        if (lrc.bottom > lrc.top) FillRect(wdc, &lrc, br);
+        DeleteObject(br);
+    }
+    ReleaseDC(hwnd, wdc);
+}
+
+static HFONT get_menu_font(const AppState* app) {
+    return app->hfont_ctrl ? app->hfont_ctrl : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+}
+
+static void handle_menu_measure_item(AppState* app, HWND hwnd, MEASUREITEMSTRUCT* mis) {
+    const MenuEntry* e = (const MenuEntry*)mis->itemData;
+    HDC hdc;
+    HGDIOBJ of;
+    int dpi = app->dpi > 0 ? app->dpi : 96;
+    if (!e) return;
+
+    if (e->is_sep) {
+        mis->itemWidth  = MulDiv(16, dpi, 96);
+        mis->itemHeight = MulDiv(9, dpi, 96);
+        return;
+    }
+
+    hdc = GetDC(hwnd);
+    of = SelectObject(hdc, get_menu_font(app));
+    if (e->is_top) {
+        RECT r = { 0, 0, 0, 0 };
+        int h = GetSystemMetrics(SM_CYMENU);
+        DrawTextW(hdc, e->text, -1, &r, DT_CALCRECT | DT_SINGLELINE);
+        mis->itemWidth  = (UINT)((r.right - r.left) + MulDiv(10, dpi, 96));
+        mis->itemHeight = (UINT)(h > 18 ? h : MulDiv(22, dpi, 96));
+    } else {
+        const WCHAR* tab = NULL;
+        const WCHAR* p;
+        RECT r1 = { 0, 0, 0, 0 }, r2 = { 0, 0, 0, 0 };
+        int w1 = 0, w2 = 0;
+        for (p = e->text; *p; p++) {
+            if (*p == L'\t') { tab = p; break; }
+        }
+        if (tab) {
+            DrawTextW(hdc, e->text, (int)(tab - e->text), &r1, DT_CALCRECT | DT_SINGLELINE);
+            DrawTextW(hdc, tab + 1, -1, &r2, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+            w1 = r1.right - r1.left;
+            w2 = (r2.right - r2.left) + MulDiv(26, dpi, 96);
+        } else {
+            DrawTextW(hdc, e->text, -1, &r1, DT_CALCRECT | DT_SINGLELINE);
+            w1 = r1.right - r1.left;
+        }
+        mis->itemWidth  = (UINT)(MulDiv(e->has_swatch ? 44 : 28, dpi, 96) + w1 + w2 + MulDiv(22, dpi, 96));
+        mis->itemHeight = (UINT)MulDiv(24, dpi, 96);
+    }
+    SelectObject(hdc, of);
+    ReleaseDC(hwnd, hdc);
+}
+
+static void handle_menu_draw_item(AppState* app, DRAWITEMSTRUCT* dis) {
+    const MenuEntry* e = (const MenuEntry*)dis->itemData;
+    const Theme* th = theme_get(app->theme_id);
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    int dpi = app->dpi > 0 ? app->dpi : 96;
+    int selected = (dis->itemState & ODS_SELECTED) != 0;
+    int hot      = (dis->itemState & ODS_HOTLIGHT) != 0;
+    int disabled = (dis->itemState & (ODS_GRAYED | ODS_DISABLED)) != 0;
+    int checked  = (dis->itemState & ODS_CHECKED) != 0;
+    UINT accel_flag = (dis->itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0;
+    HGDIOBJ of;
+
+    if (!e) return;
+    SetBkMode(hdc, TRANSPARENT);
+
+    if (e->is_top) {
+        COLORREF bg = th->status_bg;
+        COLORREF fg = disabled ? th->fg_muted : th->fg;
+        HBRUSH br;
+        if (selected && !disabled) {
+            bg = th->sidebar_active_bg;
+            fg = th->sidebar_active_fg;
+        } else if (hot && !disabled) {
+            bg = th->sidebar_hover_bg;
+        }
+        br = CreateSolidBrush(bg);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+
+        of = SelectObject(hdc, get_menu_font(app));
+        SetTextColor(hdc, fg);
+        DrawTextW(hdc, e->text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | accel_flag);
+        SelectObject(hdc, of);
+        return;
+    }
+
+    /* Popup dropdown item background */
+    {
+        HBRUSH br = CreateSolidBrush(th->sidebar_bg);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+    }
+
+    if (e->is_sep) {
+        int cy = (rc.top + rc.bottom) / 2;
+        HPEN pen = CreatePen(PS_SOLID, 1, th->sidebar_border);
+        HGDIOBJ op = SelectObject(hdc, pen);
+        MoveToEx(hdc, rc.left + MulDiv(8, dpi, 96), cy, NULL);
+        LineTo(hdc, rc.right - MulDiv(8, dpi, 96), cy);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+        return;
+    }
+
+    if (selected && !disabled) {
+        RECT hrc = { rc.left + 2, rc.top + 1, rc.right - 2, rc.bottom - 1 };
+        HBRUSH br = CreateSolidBrush(th->sidebar_active_bg);
+        FillRect(hdc, &hrc, br);
+        DeleteObject(br);
+    }
+
+    /* Crisp vector checkmark in left gutter */
+    if (checked) {
+        int cx = rc.left + MulDiv(13, dpi, 96);
+        int cy = (rc.top + rc.bottom) / 2;
+        int s = MulDiv(4, dpi, 96);
+        HPEN pen = CreatePen(PS_SOLID, dpi >= 144 ? 2 : 1,
+                             (selected && !disabled) ? th->sidebar_active_fg : th->link);
+        HGDIOBJ op = SelectObject(hdc, pen);
+        MoveToEx(hdc, cx - s, cy, NULL);
+        LineTo(hdc, cx - s / 3, cy + s - 1);
+        LineTo(hdc, cx + s + 1, cy - s + 1);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+    }
+
+    /* Optional real color swatch square inside color menus */
+    if (e->has_swatch) {
+        int sw = MulDiv(12, dpi, 96);
+        int sx = rc.left + MulDiv(24, dpi, 96);
+        int sy = (rc.top + rc.bottom - sw) / 2;
+        HBRUSH sbr = CreateSolidBrush(e->swatch_col);
+        HPEN spen  = CreatePen(PS_SOLID, 1, th->fg_muted);
+        HGDIOBJ ob = SelectObject(hdc, sbr);
+        HGDIOBJ op = SelectObject(hdc, spen);
+        RoundRect(hdc, sx, sy, sx + sw, sy + sw, 3, 3);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(sbr);
+        DeleteObject(spen);
+    }
+
+    /* Left label + optional right-aligned shortcut */
+    {
+        const WCHAR* tab = NULL;
+        const WCHAR* p;
+        RECT trc = rc;
+        COLORREF fg = disabled ? th->fg_muted : (selected ? th->sidebar_active_fg : th->fg);
+        trc.left  += MulDiv(e->has_swatch ? 42 : 26, dpi, 96);
+        trc.right -= MulDiv(20, dpi, 96);
+        for (p = e->text; *p; p++) {
+            if (*p == L'\t') { tab = p; break; }
+        }
+        of = SelectObject(hdc, get_menu_font(app));
+        SetTextColor(hdc, fg);
+        if (tab) {
+            DrawTextW(hdc, e->text, (int)(tab - e->text), &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | accel_flag);
+            SetTextColor(hdc, (selected && !disabled) ? th->sidebar_active_fg : th->fg_muted);
+            DrawTextW(hdc, tab + 1, -1, &trc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        } else {
+            DrawTextW(hdc, e->text, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | accel_flag);
+        }
+        SelectObject(hdc, of);
+    }
+
+    /* Submenu chevron + exclude clip rect so OS doesn't draw legacy black arrow over dark mode */
+    if (e->is_popup) {
+        int cx = rc.right - MulDiv(10, dpi, 96);
+        int cy = (rc.top + rc.bottom) / 2;
+        int r  = MulDiv(3, dpi, 96);
+        HPEN pen = CreatePen(PS_SOLID, 1, (selected && !disabled) ? th->sidebar_active_fg : th->fg_muted);
+        HGDIOBJ op = SelectObject(hdc, pen);
+        POINT pts[3];
+        pts[0].x = cx - r / 2; pts[0].y = cy - r;
+        pts[1].x = cx + r / 2; pts[1].y = cy;
+        pts[2].x = cx - r / 2; pts[2].y = cy + r;
+        Polyline(hdc, pts, 3);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+        ExcludeClipRect(hdc, rc.right - MulDiv(18, dpi, 96), rc.top, rc.right, rc.bottom);
+    }
+}
+
+static LRESULT handle_menu_char(HMENU hmenu, WCHAR ch) {
+    int cnt, i;
+    WCHAR target = xp_towlower(ch);
+    if (!hmenu) return 0;
+    cnt = GetMenuItemCount(hmenu);
+    for (i = 0; i < cnt; i++) {
+        MENUITEMINFOW mii;
+        const MenuEntry* e;
+        const WCHAR* p;
+        memset(&mii, 0, sizeof(mii));
+        mii.cbSize = sizeof(mii);
+        mii.fMask  = MIIM_DATA;
+        if (!GetMenuItemInfoW(hmenu, (UINT)i, TRUE, &mii)) continue;
+        e = (const MenuEntry*)mii.dwItemData;
+        if (!e || e->is_sep) continue;
+        for (p = e->text; *p; p++) {
+            if (*p == L'&' && p[1] && p[1] != L'&') {
+                if (xp_towlower(p[1]) == target) {
+                    return MAKELRESULT(i, MNC_EXECUTE);
+                }
+                break;
+            }
+        }
+    }
+    return 0;
+}
+
+static void draw_themed_button(const AppState* app, DRAWITEMSTRUCT* dis, COLORREF parent_bg) {
+    const Theme* th = theme_get(app->theme_id);
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    int pressed = (dis->itemState & ODS_SELECTED) != 0;
+    COLORREF fill = pressed ? th->sidebar_active_bg : th->code_btn_bg;
+    COLORREF bdr  = pressed ? th->link : th->code_border;
+    COLORREF fg   = pressed ? th->sidebar_active_fg : th->fg;
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen  = CreatePen(PS_SOLID, 1, bdr);
+    HGDIOBJ ob = SelectObject(hdc, br);
+    HGDIOBJ op = SelectObject(hdc, pen);
+    WCHAR txt[64];
+    GetWindowTextW(dis->hwndItem, txt, 64);
+
+    {
+        HBRUSH bbg = CreateSolidBrush(parent_bg);
+        FillRect(hdc, &rc, bbg);
+        DeleteObject(bbg);
+    }
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 4, 4);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(br);
+    DeleteObject(pen);
+
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, fg);
+    {
+        HGDIOBJ of = SelectObject(hdc, get_menu_font(app));
+        DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(hdc, of);
+    }
+}
+
+static HMENU create_main_menu(AppState* app) {
     HMENU mb = CreateMenu();
     HMENU mf = CreatePopupMenu();
     HMENU me = CreatePopupMenu();
     HMENU mv = CreatePopupMenu();
+    HMENU ma = CreatePopupMenu();
+    HMENU ma_deco = CreatePopupMenu();
+    HMENU ma_hlc = CreatePopupMenu();
+    HMENU ma_fgc = CreatePopupMenu();
+    HMENU ma_penc = CreatePopupMenu();
+    HMENU ma_penw = CreatePopupMenu();
+    HMENU ma_bg = CreatePopupMenu();
+    HMENU ma_bgfit = CreatePopupMenu();
+    HMENU ma_bgproc = CreatePopupMenu();
     HMENU mn = CreatePopupMenu();
     HMENU ml = CreatePopupMenu();
     HMENU mh = CreatePopupMenu();
 
-    AppendMenuW(mf, MF_STRING, IDM_FILE_NEW,         i18n_get(STR_FILE_NEW));
-    AppendMenuW(mf, MF_STRING, IDM_FILE_OPEN,        i18n_get(STR_FILE_OPEN));
-    AppendMenuW(mf, MF_STRING, IDM_FILE_SAVE,        i18n_get(STR_FILE_SAVE));
-    AppendMenuW(mf, MF_STRING, IDM_FILE_SAVE_AS,     i18n_get(STR_FILE_SAVE_AS));
-    AppendMenuW(mf, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mf, MF_STRING, IDM_FILE_RELOAD,      i18n_get(STR_FILE_RELOAD));
-    AppendMenuW(mf, MF_STRING, IDM_FILE_EXPORT_HTML, i18n_get(STR_FILE_EXPORT_HTML));
-    AppendMenuW(mf, MF_STRING, IDM_FILE_AUTORELOAD,  i18n_get(STR_FILE_AUTORELOAD));
-    AppendMenuW(mf, MF_STRING, IDM_FILE_DEMO,        i18n_get(STR_FILE_DEMO));
-    AppendMenuW(mf, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mf, MF_STRING, IDM_FILE_EXIT,        i18n_get(STR_FILE_EXIT));
+    app->menu_entry_count = 0;
 
-    AppendMenuW(me, MF_STRING, IDM_EDIT_MODE_READ,   i18n_get(STR_EDIT_MODE_READ));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_MODE_SPLIT,  i18n_get(STR_EDIT_MODE_SPLIT));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_MODE_WRITE,  i18n_get(STR_EDIT_MODE_WRITE));
-    AppendMenuW(me, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(me, MF_STRING, IDM_EDIT_UNDO,        i18n_get(STR_EDIT_UNDO));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_CUT,         i18n_get(STR_EDIT_CUT));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_COPY,        i18n_get(STR_EDIT_COPY));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_PASTE,       i18n_get(STR_EDIT_PASTE));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_SELECT_ALL,  i18n_get(STR_EDIT_SELECT_ALL));
-    AppendMenuW(me, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(me, MF_STRING, IDM_EDIT_FIND,        i18n_get(STR_EDIT_FIND));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_FIND_NEXT,   i18n_get(STR_EDIT_FIND_NEXT));
-    AppendMenuW(me, MF_STRING, IDM_EDIT_FIND_PREV,   i18n_get(STR_EDIT_FIND_PREV));
+    menu_add_item(app, mf, IDM_FILE_NEW,         i18n_get(STR_FILE_NEW), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_OPEN,        i18n_get(STR_FILE_OPEN), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_SAVE,        i18n_get(STR_FILE_SAVE), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_SAVE_AS,     i18n_get(STR_FILE_SAVE_AS), 0, NULL);
+    menu_add_sep(app, mf);
+    menu_add_item(app, mf, IDM_FILE_RELOAD,      i18n_get(STR_FILE_RELOAD), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_EXPORT_HTML, i18n_get(STR_FILE_EXPORT_HTML), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_AUTORELOAD,  i18n_get(STR_FILE_AUTORELOAD), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_DEMO,        i18n_get(STR_FILE_DEMO), 0, NULL);
+    menu_add_sep(app, mf);
+    menu_add_item(app, mf, IDM_FILE_EXIT,        i18n_get(STR_FILE_EXIT), 0, NULL);
 
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_SIDEBAR,     i18n_get(STR_VIEW_SIDEBAR));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_FOLD_ALL,    i18n_get(STR_VIEW_FOLD_ALL));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_EXPAND_ALL,  i18n_get(STR_VIEW_EXPAND_ALL));
-    AppendMenuW(mv, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_WIDE,        i18n_get(STR_VIEW_WIDE));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_SOURCE,      i18n_get(STR_VIEW_SOURCE));
-    AppendMenuW(mv, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_THEME_LIGHT, i18n_get(STR_VIEW_THEME_LIGHT));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_THEME_DARK,  i18n_get(STR_VIEW_THEME_DARK));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_THEME_SEPIA, i18n_get(STR_VIEW_THEME_SEPIA));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_THEME_CYCLE, i18n_get(STR_VIEW_THEME_CYCLE));
-    AppendMenuW(mv, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_FONT_BUILTIN_MATH, i18n_get(STR_VIEW_FONT_BUILTIN_MATH));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_FONT_SYSTEM_MATH,  i18n_get(STR_VIEW_FONT_SYSTEM_MATH));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_FONT_RELOAD_DIR,   i18n_get(STR_VIEW_FONT_LOAD_DIR));
-    AppendMenuW(mv, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_ZOOM_IN,     i18n_get(STR_VIEW_ZOOM_IN));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_ZOOM_OUT,    i18n_get(STR_VIEW_ZOOM_OUT));
-    AppendMenuW(mv, MF_STRING, IDM_VIEW_ZOOM_RESET,  i18n_get(STR_VIEW_ZOOM_RESET));
+    menu_add_item(app, me, IDM_EDIT_MODE_READ,   i18n_get(STR_EDIT_MODE_READ), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_MODE_SPLIT,  i18n_get(STR_EDIT_MODE_SPLIT), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_MODE_WRITE,  i18n_get(STR_EDIT_MODE_WRITE), 0, NULL);
+    menu_add_sep(app, me);
+    menu_add_item(app, me, IDM_EDIT_UNDO,        i18n_get(STR_EDIT_UNDO), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_CUT,         i18n_get(STR_EDIT_CUT), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_COPY,        i18n_get(STR_EDIT_COPY), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_PASTE,       i18n_get(STR_EDIT_PASTE), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_SELECT_ALL,  i18n_get(STR_EDIT_SELECT_ALL), 0, NULL);
+    menu_add_sep(app, me);
+    menu_add_item(app, me, IDM_EDIT_FIND,        i18n_get(STR_EDIT_FIND), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_FIND_NEXT,   i18n_get(STR_EDIT_FIND_NEXT), 0, NULL);
+    menu_add_item(app, me, IDM_EDIT_FIND_PREV,   i18n_get(STR_EDIT_FIND_PREV), 0, NULL);
 
-    AppendMenuW(mn, MF_STRING, IDM_NAV_BACK,         i18n_get(STR_NAV_BACK));
-    AppendMenuW(mn, MF_STRING, IDM_NAV_FORWARD,      i18n_get(STR_NAV_FORWARD));
-    AppendMenuW(mn, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(mn, MF_STRING, IDM_NAV_TOP,          i18n_get(STR_NAV_TOP));
-    AppendMenuW(mn, MF_STRING, IDM_NAV_BOTTOM,       i18n_get(STR_NAV_BOTTOM));
+    menu_add_item(app, mv, IDM_VIEW_SIDEBAR,     i18n_get(STR_VIEW_SIDEBAR), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_FOLD_ALL,    i18n_get(STR_VIEW_FOLD_ALL), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_EXPAND_ALL,  i18n_get(STR_VIEW_EXPAND_ALL), 0, NULL);
+    menu_add_sep(app, mv);
+    menu_add_item(app, mv, IDM_VIEW_WIDE,        i18n_get(STR_VIEW_WIDE), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_SOURCE,      i18n_get(STR_VIEW_SOURCE), 0, NULL);
+    menu_add_sep(app, mv);
+    menu_add_item(app, mv, IDM_VIEW_THEME_LIGHT, i18n_get(STR_VIEW_THEME_LIGHT), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_THEME_DARK,  i18n_get(STR_VIEW_THEME_DARK), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_THEME_SEPIA, i18n_get(STR_VIEW_THEME_SEPIA), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_THEME_CYCLE, i18n_get(STR_VIEW_THEME_CYCLE), 0, NULL);
+    menu_add_sep(app, mv);
+    menu_add_item(app, mv, IDM_VIEW_FONT_BUILTIN_MATH, i18n_get(STR_VIEW_FONT_BUILTIN_MATH), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_FONT_SYSTEM_MATH,  i18n_get(STR_VIEW_FONT_SYSTEM_MATH), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_FONT_RELOAD_DIR,   i18n_get(STR_VIEW_FONT_LOAD_DIR), 0, NULL);
+    menu_add_sep(app, mv);
+    menu_add_item(app, mv, IDM_VIEW_ZOOM_IN,     i18n_get(STR_VIEW_ZOOM_IN), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_ZOOM_OUT,    i18n_get(STR_VIEW_ZOOM_OUT), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_ZOOM_RESET,  i18n_get(STR_VIEW_ZOOM_RESET), 0, NULL);
 
-    AppendMenuW(ml, MF_STRING, IDM_LANG_ZH_CN,       i18n_get(STR_LANG_ZH_CN));
-    AppendMenuW(ml, MF_STRING, IDM_LANG_ZH_TW,       i18n_get(STR_LANG_ZH_TW));
-    AppendMenuW(ml, MF_STRING, IDM_LANG_EN_US,       i18n_get(STR_LANG_EN_US));
-    AppendMenuW(ml, MF_STRING, IDM_LANG_JA_JP,       i18n_get(STR_LANG_JA_JP));
-    AppendMenuW(ml, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(ml, MF_STRING, IDM_LANG_LOAD_PACK,   i18n_get(STR_LANG_LOAD_PACK));
-    AppendMenuW(ml, MF_STRING, IDM_LANG_EXPORT_TPL,  i18n_get(STR_LANG_EXPORT_TEMPLATE));
+    menu_add_color(app, ma_hlc, IDM_ANNO_HL_YELLOW, i18n_get(STR_ANNO_HL_YELLOW), RGB(255, 243, 163));
+    menu_add_color(app, ma_hlc, IDM_ANNO_HL_GREEN,  i18n_get(STR_ANNO_HL_GREEN),  RGB(198, 246, 213));
+    menu_add_color(app, ma_hlc, IDM_ANNO_HL_BLUE,   i18n_get(STR_ANNO_HL_BLUE),   RGB(190, 227, 248));
+    menu_add_color(app, ma_hlc, IDM_ANNO_HL_PINK,   i18n_get(STR_ANNO_HL_PINK),   RGB(254, 215, 226));
+    menu_add_color(app, ma_hlc, IDM_ANNO_HL_PURPLE, i18n_get(STR_ANNO_HL_PURPLE), RGB(233, 216, 253));
+    menu_add_sep(app, ma_hlc);
+    menu_add_item(app, ma_hlc, IDM_ANNO_HL_CUSTOM, i18n_get(STR_ANNO_COLOR_CUSTOM), 0, NULL);
 
-    AppendMenuW(mh, MF_STRING, IDM_HELP_ABOUT,       i18n_get(STR_HELP_ABOUT));
+    menu_add_color(app, ma_fgc, IDM_ANNO_FG_RED,    i18n_get(STR_ANNO_FG_RED),    RGB(201, 42, 42));
+    menu_add_color(app, ma_fgc, IDM_ANNO_FG_BLUE,   i18n_get(STR_ANNO_FG_BLUE),   RGB(24, 100, 171));
+    menu_add_color(app, ma_fgc, IDM_ANNO_FG_GREEN,  i18n_get(STR_ANNO_FG_GREEN),  RGB(43, 138, 62));
+    menu_add_color(app, ma_fgc, IDM_ANNO_FG_ORANGE, i18n_get(STR_ANNO_FG_ORANGE), RGB(217, 72, 15));
+    menu_add_color(app, ma_fgc, IDM_ANNO_FG_PURPLE, i18n_get(STR_ANNO_FG_PURPLE), RGB(134, 46, 156));
+    menu_add_color(app, ma_fgc, IDM_ANNO_FG_GRAY,   i18n_get(STR_ANNO_FG_GRAY),   RGB(108, 117, 125));
+    menu_add_sep(app, ma_fgc);
+    menu_add_item(app, ma_fgc, IDM_ANNO_FG_CUSTOM_TEXT, i18n_get(STR_ANNO_COLOR_CUSTOM), 0, NULL);
 
-    AppendMenuW(mb, MF_POPUP, (UINT_PTR)mf, i18n_get(STR_MENU_FILE));
-    AppendMenuW(mb, MF_POPUP, (UINT_PTR)me, i18n_get(STR_MENU_EDIT));
-    AppendMenuW(mb, MF_POPUP, (UINT_PTR)mv, i18n_get(STR_MENU_VIEW));
-    AppendMenuW(mb, MF_POPUP, (UINT_PTR)mn, i18n_get(STR_MENU_NAV));
-    AppendMenuW(mb, MF_POPUP, (UINT_PTR)ml, i18n_get(STR_MENU_LANG));
-    AppendMenuW(mb, MF_POPUP, (UINT_PTR)mh, i18n_get(STR_MENU_HELP));
+    menu_add_item(app, ma_deco, IDM_ANNO_HL_APPLY,        i18n_get(STR_ANNO_HL_APPLY), 0, NULL);
+    menu_add_item(app, ma_deco, IDM_ANNO_FG_APPLY,        i18n_get(STR_ANNO_FG_APPLY), 0, NULL);
+    menu_add_sep(app, ma_deco);
+    menu_add_item(app, ma_deco, IDM_ANNO_UNDERLINE_APPLY, i18n_get(STR_ANNO_UNDERLINE_APPLY), 0, NULL);
+    menu_add_item(app, ma_deco, IDM_ANNO_WAVY_APPLY,      i18n_get(STR_ANNO_WAVY_APPLY), 0, NULL);
+    menu_add_item(app, ma_deco, IDM_ANNO_STRIKE_APPLY,    i18n_get(STR_ANNO_STRIKE_APPLY), 0, NULL);
+    menu_add_sep(app, ma_deco);
+    menu_add_item(app, ma_deco, IDM_ANNO_HL_REMOVE,       i18n_get(STR_ANNO_HL_REMOVE), 0, NULL);
 
-    /* Direct 1-click quick items right-aligned on the SAME native Win32 menu bar! */
-    {
-        MENUITEMINFOW mii;
-        memset(&mii, 0, sizeof(mii));
-        mii.cbSize = sizeof(mii);
-        mii.fMask  = MIIM_FTYPE | MIIM_ID | MIIM_STRING;
-        mii.fType  = MFT_STRING | MFT_RIGHTJUSTIFY;
-        mii.wID    = IDM_BAR_OPEN;
-        mii.dwTypeData = (LPWSTR)i18n_get(STR_TB_OPEN);
-        InsertMenuItemW(mb, GetMenuItemCount(mb), TRUE, &mii);
-    }
-    AppendMenuW(mb, MF_STRING, IDM_BAR_SAVE,  i18n_get(STR_TB_SAVE));
-    AppendMenuW(mb, MF_STRING, IDM_BAR_READ,  i18n_get(STR_TB_READ));
-    AppendMenuW(mb, MF_STRING, IDM_BAR_SPLIT, i18n_get(STR_TB_SPLIT));
-    AppendMenuW(mb, MF_STRING, IDM_BAR_EDIT,  i18n_get(STR_TB_EDIT));
-    AppendMenuW(mb, MF_STRING, IDM_BAR_THEME, i18n_get(STR_TB_THEME));
-    AppendMenuW(mb, MF_STRING, IDM_BAR_FIND,  i18n_get(STR_TB_FIND));
+    menu_add_color(app, ma_penc, IDM_ANNO_PEN_RED,    i18n_get(STR_ANNO_PEN_RED),    RGB(224, 49, 49));
+    menu_add_color(app, ma_penc, IDM_ANNO_PEN_ORANGE, i18n_get(STR_ANNO_PEN_ORANGE), RGB(247, 103, 7));
+    menu_add_color(app, ma_penc, IDM_ANNO_PEN_YELLOW, i18n_get(STR_ANNO_PEN_YELLOW), RGB(250, 176, 5));
+    menu_add_color(app, ma_penc, IDM_ANNO_PEN_GREEN,  i18n_get(STR_ANNO_PEN_GREEN),  RGB(47, 158, 68));
+    menu_add_color(app, ma_penc, IDM_ANNO_PEN_BLUE,   i18n_get(STR_ANNO_PEN_BLUE),   RGB(25, 113, 194));
+    menu_add_color(app, ma_penc, IDM_ANNO_PEN_PURPLE, i18n_get(STR_ANNO_PEN_PURPLE), RGB(156, 54, 181));
+    menu_add_sep(app, ma_penc);
+    menu_add_item(app, ma_penc, IDM_ANNO_PEN_CUSTOM, i18n_get(STR_ANNO_COLOR_CUSTOM), 0, NULL);
+
+    menu_add_item(app, ma_penw, IDM_ANNO_WIDTH_THIN,   i18n_get(STR_ANNO_WIDTH_THIN), 0, NULL);
+    menu_add_item(app, ma_penw, IDM_ANNO_WIDTH_MED,    i18n_get(STR_ANNO_WIDTH_MED), 0, NULL);
+    menu_add_item(app, ma_penw, IDM_ANNO_WIDTH_THICK,  i18n_get(STR_ANNO_WIDTH_THICK), 0, NULL);
+    menu_add_item(app, ma_penw, IDM_ANNO_WIDTH_MARKER, i18n_get(STR_ANNO_WIDTH_MARKER), 0, NULL);
+
+    menu_add_item(app, ma_bgfit, IDM_ANNO_BGFIT_COVER,   i18n_get(STR_ANNO_BGFIT_COVER), 0, NULL);
+    menu_add_item(app, ma_bgfit, IDM_ANNO_BGFIT_CONTAIN, i18n_get(STR_ANNO_BGFIT_CONTAIN), 0, NULL);
+    menu_add_item(app, ma_bgfit, IDM_ANNO_BGFIT_STRETCH, i18n_get(STR_ANNO_BGFIT_STRETCH), 0, NULL);
+    menu_add_item(app, ma_bgfit, IDM_ANNO_BGFIT_TILE,    i18n_get(STR_ANNO_BGFIT_TILE), 0, NULL);
+    menu_add_item(app, ma_bgfit, IDM_ANNO_BGFIT_CENTER,  i18n_get(STR_ANNO_BGFIT_CENTER), 0, NULL);
+
+    menu_add_item(app, ma_bgproc, IDM_ANNO_BG_AUTO_PROC, i18n_get(STR_ANNO_BG_AUTO_PROC), 0, NULL);
+    menu_add_sep(app, ma_bgproc);
+    menu_add_item(app, ma_bgproc, IDM_ANNO_BG_OP_20,     i18n_get(STR_ANNO_BG_OP_20), 0, NULL);
+    menu_add_item(app, ma_bgproc, IDM_ANNO_BG_OP_35,     i18n_get(STR_ANNO_BG_OP_35), 0, NULL);
+    menu_add_item(app, ma_bgproc, IDM_ANNO_BG_OP_55,     i18n_get(STR_ANNO_BG_OP_55), 0, NULL);
+    menu_add_item(app, ma_bgproc, IDM_ANNO_BG_OP_80,     i18n_get(STR_ANNO_BG_OP_80), 0, NULL);
+    menu_add_item(app, ma_bgproc, IDM_ANNO_BG_OP_100,    i18n_get(STR_ANNO_BG_OP_100), 0, NULL);
+
+    menu_add_item(app, ma_bg, IDM_ANNO_BG_IMG_PICK,  i18n_get(STR_ANNO_BG_IMG_PICK), 0, NULL);
+    menu_add_item(app, ma_bg, IDM_ANNO_BG_IMG_CLEAR, i18n_get(STR_ANNO_BG_IMG_CLEAR), 0, NULL);
+    menu_add_item(app, ma_bg, 0, i18n_get(STR_ANNO_SUB_BG_FIT),  0, ma_bgfit);
+    menu_add_item(app, ma_bg, 0, i18n_get(STR_ANNO_SUB_BG_PROC), 0, ma_bgproc);
+    menu_add_sep(app, ma_bg);
+    menu_add_item(app, ma_bg, IDM_ANNO_BG_CUSTOM, i18n_get(STR_ANNO_BG_CUSTOM), 0, NULL);
+    menu_add_item(app, ma_bg, IDM_ANNO_FG_CUSTOM, i18n_get(STR_ANNO_FG_CUSTOM), 0, NULL);
+    menu_add_sep(app, ma_bg);
+    menu_add_color(app, ma_bg, IDM_ANNO_BG_GREEN,  i18n_get(STR_ANNO_BG_GREEN), RGB(199, 237, 204));
+    menu_add_color(app, ma_bg, IDM_ANNO_BG_CREAM,  i18n_get(STR_ANNO_BG_CREAM), RGB(251, 240, 217));
+    menu_add_color(app, ma_bg, IDM_ANNO_BG_GRAY,   i18n_get(STR_ANNO_BG_GRAY),  RGB(236, 239, 241));
+    menu_add_color(app, ma_bg, IDM_ANNO_BG_NAVY,   i18n_get(STR_ANNO_BG_NAVY),  RGB(22, 32, 42));
+    menu_add_sep(app, ma_bg);
+    menu_add_item(app, ma_bg, IDM_ANNO_BG_RESET,  i18n_get(STR_ANNO_BG_RESET), 0, NULL);
+
+    menu_add_item(app, ma, IDM_ANNO_TOOL_SELECT,     i18n_get(STR_ANNO_TOOL_SELECT), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_TOOL_HIGHLIGHT,  i18n_get(STR_ANNO_TOOL_HIGHLIGHT), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_TOOL_PEN,        i18n_get(STR_ANNO_TOOL_PEN), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_TOOL_MARKER,     i18n_get(STR_ANNO_TOOL_MARKER), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_TOOL_ERASER,     i18n_get(STR_ANNO_TOOL_ERASER), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_TOOL_EYEDROPPER, i18n_get(STR_ANNO_TOOL_EYEDROP), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_AUTO_ALIGN,      i18n_get(STR_ANNO_AUTO_ALIGN), 0, NULL);
+    menu_add_sep(app, ma);
+    menu_add_item(app, ma, 0, i18n_get(STR_ANNO_SUB_TEXT_DECO), 0, ma_deco);
+    menu_add_item(app, ma, 0, i18n_get(STR_ANNO_SUB_HL_COLOR),  0, ma_hlc);
+    menu_add_item(app, ma, 0, i18n_get(STR_ANNO_SUB_FG_COLOR),  0, ma_fgc);
+    menu_add_item(app, ma, 0, i18n_get(STR_ANNO_SUB_PEN_COLOR), 0, ma_penc);
+    menu_add_item(app, ma, 0, i18n_get(STR_ANNO_SUB_PEN_WIDTH), 0, ma_penw);
+    menu_add_item(app, ma, 0, i18n_get(STR_ANNO_SUB_READ_BG),   0, ma_bg);
+    menu_add_sep(app, ma);
+    menu_add_item(app, ma, IDM_ANNO_UNDO,           i18n_get(STR_ANNO_UNDO), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_REDO,           i18n_get(STR_ANNO_REDO), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_CLEAR_STROKES,  i18n_get(STR_ANNO_CLEAR_STROKES), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_CLEAR_HL,       i18n_get(STR_ANNO_CLEAR_HL), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_CLEAR_ALL,      i18n_get(STR_ANNO_CLEAR_ALL), 0, NULL);
+    menu_add_sep(app, ma);
+    menu_add_item(app, ma, IDM_ANNO_SAVE_NOTE,      i18n_get(STR_ANNO_SAVE_NOTE), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_IMPORT_NOTE,    i18n_get(STR_ANNO_IMPORT_NOTE), 0, NULL);
+
+    menu_add_item(app, mn, IDM_NAV_BACK,         i18n_get(STR_NAV_BACK), 0, NULL);
+    menu_add_item(app, mn, IDM_NAV_FORWARD,      i18n_get(STR_NAV_FORWARD), 0, NULL);
+    menu_add_sep(app, mn);
+    menu_add_item(app, mn, IDM_NAV_TOP,          i18n_get(STR_NAV_TOP), 0, NULL);
+    menu_add_item(app, mn, IDM_NAV_BOTTOM,       i18n_get(STR_NAV_BOTTOM), 0, NULL);
+
+    menu_add_item(app, ml, IDM_LANG_ZH_CN,       i18n_get(STR_LANG_ZH_CN), 0, NULL);
+    menu_add_item(app, ml, IDM_LANG_ZH_TW,       i18n_get(STR_LANG_ZH_TW), 0, NULL);
+    menu_add_item(app, ml, IDM_LANG_EN_US,       i18n_get(STR_LANG_EN_US), 0, NULL);
+    menu_add_item(app, ml, IDM_LANG_JA_JP,       i18n_get(STR_LANG_JA_JP), 0, NULL);
+    menu_add_sep(app, ml);
+    menu_add_item(app, ml, IDM_LANG_LOAD_PACK,   i18n_get(STR_LANG_LOAD_PACK), 0, NULL);
+    menu_add_item(app, ml, IDM_LANG_EXPORT_TPL,  i18n_get(STR_LANG_EXPORT_TEMPLATE), 0, NULL);
+
+    menu_add_item(app, mh, IDM_HELP_ABOUT,       i18n_get(STR_HELP_ABOUT), 0, NULL);
+
+    /* Strictly left-aligned single-row themed Win32 menu bar */
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_FILE), 1, mf);
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_EDIT), 1, me);
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_VIEW), 1, mv);
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_ANNO), 1, ma);
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_NAV),  1, mn);
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_LANG), 1, ml);
+    menu_add_item(app, mb, 0, i18n_get(STR_MENU_HELP), 1, mh);
     return mb;
-}
-
-static void update_menubar_quick_items(AppState* app) {
-    WCHAR buf[64];
-    MENUITEMINFOW mii;
-    if (!app->hmenu) return;
-    memset(&mii, 0, sizeof(mii));
-    mii.cbSize = sizeof(mii);
-    mii.fMask  = MIIM_STRING;
-
-    mii.dwTypeData = (LPWSTR)i18n_get(STR_TB_OPEN);
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_OPEN, FALSE, &mii);
-
-    xp_wcscpy_s(buf, 64, i18n_get(STR_TB_SAVE));
-    if (app->is_dirty) xp_wcscat_s(buf, 64, L"*");
-    mii.dwTypeData = buf;
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_SAVE, FALSE, &mii);
-
-    /* Highlight active mode right on the Win32 menu bar: [阅读] / [分栏] / [编辑] */
-    if (app->edit_mode == MODE_READ) {
-        xp_wcscpy_s(buf, 64, L"["); xp_wcscat_s(buf, 64, i18n_get(STR_TB_READ)); xp_wcscat_s(buf, 64, L"]");
-    } else {
-        xp_wcscpy_s(buf, 64, i18n_get(STR_TB_READ));
-    }
-    mii.dwTypeData = buf;
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_READ, FALSE, &mii);
-
-    if (app->edit_mode == MODE_SPLIT) {
-        xp_wcscpy_s(buf, 64, L"["); xp_wcscat_s(buf, 64, i18n_get(STR_TB_SPLIT)); xp_wcscat_s(buf, 64, L"]");
-    } else {
-        xp_wcscpy_s(buf, 64, i18n_get(STR_TB_SPLIT));
-    }
-    mii.dwTypeData = buf;
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_SPLIT, FALSE, &mii);
-
-    if (app->edit_mode == MODE_EDIT) {
-        xp_wcscpy_s(buf, 64, L"["); xp_wcscat_s(buf, 64, i18n_get(STR_TB_EDIT)); xp_wcscat_s(buf, 64, L"]");
-    } else {
-        xp_wcscpy_s(buf, 64, i18n_get(STR_TB_EDIT));
-    }
-    mii.dwTypeData = buf;
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_EDIT, FALSE, &mii);
-
-    mii.dwTypeData = (LPWSTR)i18n_get(STR_TB_THEME);
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_THEME, FALSE, &mii);
-
-    mii.dwTypeData = (LPWSTR)i18n_get(STR_TB_FIND);
-    SetMenuItemInfoW(app->hmenu, IDM_BAR_FIND, FALSE, &mii);
-
-    if (app->hwnd_main) DrawMenuBar(app->hwnd_main);
 }
 
 static void refresh_localized_ui(AppState* app) {
     HMENU old_menu = app->hmenu;
-    app->hmenu = create_main_menu();
+    app->hmenu = create_main_menu(app);
     SetMenu(app->hwnd_main, app->hmenu);
     if (old_menu) DestroyMenu(old_menu);
+    apply_menu_theme(app);
 
     if (app->hwnd_find_prev) SetWindowTextW(app->hwnd_find_prev, i18n_get(STR_FIND_PREV_BTN));
     if (app->hwnd_find_next) SetWindowTextW(app->hwnd_find_next, i18n_get(STR_FIND_NEXT_BTN));
 
     update_menu_checks(app);
-    update_menubar_quick_items(app);
     update_title(app);
     if (app->hwnd_sidebar) InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
-    if (app->hwnd_doc)     InvalidateRect(app->hwnd_doc, NULL, FALSE);
-    InvalidateRect(app->hwnd_main, NULL, FALSE);
+    invalidate_doc_full(app);
+    RedrawWindow(app->hwnd_main, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 /* =========================================================================
- * Scrollbar & Layout Sync
+ * Scrollbar & Layout Sync (Custom Themed Scrollbar — Zero Native Light Track)
  * ========================================================================= */
 static void sync_doc_scrollbar(AppState* app) {
     RECT rc;
-    SCROLLINFO si;
     int view_h, max_scroll;
     if (!app->hwnd_doc) return;
     GetClientRect(app->hwnd_doc, &rc);
@@ -496,15 +1099,6 @@ static void sync_doc_scrollbar(AppState* app) {
     if (max_scroll < 0) max_scroll = 0;
     if (app->scroll_y > max_scroll) app->scroll_y = max_scroll;
     if (app->scroll_y < 0) app->scroll_y = 0;
-
-    memset(&si, 0, sizeof(si));
-    si.cbSize = sizeof(si);
-    si.fMask  = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMin   = 0;
-    si.nMax   = app->layout.total_height > 0 ? app->layout.total_height - 1 : 0;
-    si.nPage  = (UINT)view_h;
-    si.nPos   = app->scroll_y;
-    SetScrollInfo(app->hwnd_doc, SB_VERT, &si, TRUE);
 }
 
 static void scroll_doc_to(AppState* app, int new_y) {
@@ -519,10 +1113,13 @@ static void scroll_doc_to(AppState* app, int new_y) {
     if (new_y > max_scroll) new_y = max_scroll;
     if (new_y != app->scroll_y) {
         app->scroll_y = new_y;
-        sync_doc_scrollbar(app);
-        InvalidateRect(app->hwnd_doc, NULL, FALSE);
+        invalidate_doc_full(app);
         if (app->show_sidebar && app->hwnd_sidebar) {
-            InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
+            int new_toc = layout_active_toc_index(&app->layout, app->doc, app->scroll_y);
+            if (new_toc != app->last_active_toc) {
+                app->last_active_toc = new_toc;
+                InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
+            }
         }
     }
 }
@@ -531,9 +1128,15 @@ static void update_menu_checks(AppState* app) {
     LangId lid = i18n_get_lang();
     if (!app->hmenu) return;
     CheckMenuItem(app->hmenu, IDM_FILE_AUTORELOAD,  MF_BYCOMMAND | (app->auto_reload ? MF_CHECKED : MF_UNCHECKED));
+    EnableMenuItem(app->hmenu, IDM_FILE_SAVE,       MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(app->hmenu, IDM_FILE_SAVE_AS,    MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
     CheckMenuItem(app->hmenu, IDM_EDIT_MODE_READ,   MF_BYCOMMAND | (app->edit_mode == MODE_READ ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_EDIT_MODE_SPLIT,  MF_BYCOMMAND | (app->edit_mode == MODE_SPLIT ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_EDIT_MODE_WRITE,  MF_BYCOMMAND | (app->edit_mode == MODE_EDIT ? MF_CHECKED : MF_UNCHECKED));
+    EnableMenuItem(app->hmenu, IDM_EDIT_MODE_SPLIT, MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(app->hmenu, IDM_EDIT_MODE_WRITE, MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(app->hmenu, IDM_EDIT_CUT,        MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(app->hmenu, IDM_EDIT_PASTE,      MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
     CheckMenuItem(app->hmenu, IDM_VIEW_SIDEBAR,     MF_BYCOMMAND | (app->show_sidebar ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_VIEW_WIDE,        MF_BYCOMMAND | (app->wide_mode ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_VIEW_SOURCE,      MF_BYCOMMAND | (app->source_mode ? MF_CHECKED : MF_UNCHECKED));
@@ -546,6 +1149,60 @@ static void update_menu_checks(AppState* app) {
     CheckMenuItem(app->hmenu, IDM_LANG_ZH_TW, MF_BYCOMMAND | (lid == LANG_ZH_TW ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_LANG_EN_US, MF_BYCOMMAND | (lid == LANG_EN_US ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_LANG_JA_JP, MF_BYCOMMAND | (lid == LANG_JA_JP ? MF_CHECKED : MF_UNCHECKED));
+
+    /* Annotation menu checks */
+    CheckMenuItem(app->hmenu, IDM_ANNO_TOOL_SELECT,    MF_BYCOMMAND | (app->anno.active_tool == ANNO_TOOL_SELECT ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_TOOL_HIGHLIGHT, MF_BYCOMMAND | (app->anno.active_tool == ANNO_TOOL_HIGHLIGHT ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_TOOL_PEN,       MF_BYCOMMAND | (app->anno.active_tool == ANNO_TOOL_PEN ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_TOOL_MARKER,    MF_BYCOMMAND | (app->anno.active_tool == ANNO_TOOL_MARKER ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_TOOL_ERASER,     MF_BYCOMMAND | (app->anno.active_tool == ANNO_TOOL_ERASER ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_TOOL_EYEDROPPER, MF_BYCOMMAND | (app->anno.active_tool == ANNO_TOOL_EYEDROPPER ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_AUTO_ALIGN,      MF_BYCOMMAND | (app->anno.auto_align ? MF_CHECKED : MF_UNCHECKED));
+    EnableMenuItem(app->hmenu, IDM_ANNO_UNDO, MF_BYCOMMAND | (anno_can_undo(&app->anno) ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(app->hmenu, IDM_ANNO_REDO, MF_BYCOMMAND | (anno_can_redo(&app->anno) ? MF_ENABLED : MF_GRAYED));
+
+    CheckMenuItem(app->hmenu, IDM_ANNO_HL_YELLOW, MF_BYCOMMAND | (app->anno.hl_color == RGB(255, 243, 163) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_HL_GREEN,  MF_BYCOMMAND | (app->anno.hl_color == RGB(198, 246, 213) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_HL_BLUE,   MF_BYCOMMAND | (app->anno.hl_color == RGB(190, 227, 248) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_HL_PINK,   MF_BYCOMMAND | (app->anno.hl_color == RGB(254, 215, 226) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_HL_PURPLE, MF_BYCOMMAND | (app->anno.hl_color == RGB(233, 216, 253) ? MF_CHECKED : MF_UNCHECKED));
+
+    CheckMenuItem(app->hmenu, IDM_ANNO_FG_RED,    MF_BYCOMMAND | (app->anno.fg_color == RGB(201, 42, 42) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_FG_BLUE,   MF_BYCOMMAND | (app->anno.fg_color == RGB(24, 100, 171) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_FG_GREEN,  MF_BYCOMMAND | (app->anno.fg_color == RGB(43, 138, 62) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_FG_ORANGE, MF_BYCOMMAND | (app->anno.fg_color == RGB(217, 72, 15) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_FG_PURPLE, MF_BYCOMMAND | (app->anno.fg_color == RGB(134, 46, 156) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_FG_GRAY,   MF_BYCOMMAND | (app->anno.fg_color == RGB(108, 117, 125) ? MF_CHECKED : MF_UNCHECKED));
+
+    CheckMenuItem(app->hmenu, IDM_ANNO_PEN_RED,    MF_BYCOMMAND | (app->anno.pen_color == RGB(224, 49, 49) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_PEN_ORANGE, MF_BYCOMMAND | (app->anno.pen_color == RGB(247, 103, 7) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_PEN_YELLOW, MF_BYCOMMAND | (app->anno.pen_color == RGB(250, 176, 5) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_PEN_GREEN,  MF_BYCOMMAND | (app->anno.pen_color == RGB(47, 158, 68) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_PEN_BLUE,   MF_BYCOMMAND | (app->anno.pen_color == RGB(25, 113, 194) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_PEN_PURPLE, MF_BYCOMMAND | (app->anno.pen_color == RGB(156, 54, 181) ? MF_CHECKED : MF_UNCHECKED));
+
+    CheckMenuItem(app->hmenu, IDM_ANNO_WIDTH_THIN,   MF_BYCOMMAND | (app->anno.pen_width <= 2 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_WIDTH_MED,    MF_BYCOMMAND | (app->anno.pen_width > 2 && app->anno.pen_width <= 5 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_WIDTH_THICK,  MF_BYCOMMAND | (app->anno.pen_width > 5 && app->anno.pen_width <= 10 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_WIDTH_MARKER, MF_BYCOMMAND | (app->anno.pen_width > 10 ? MF_CHECKED : MF_UNCHECKED));
+
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_GREEN, MF_BYCOMMAND | (app->anno.has_custom_bg && app->anno.custom_bg == RGB(199, 237, 204) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_CREAM, MF_BYCOMMAND | (app->anno.has_custom_bg && app->anno.custom_bg == RGB(251, 240, 217) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_GRAY,  MF_BYCOMMAND | (app->anno.has_custom_bg && app->anno.custom_bg == RGB(236, 239, 241) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_NAVY,  MF_BYCOMMAND | (app->anno.has_custom_bg && app->anno.custom_bg == RGB(22, 32, 42) ? MF_CHECKED : MF_UNCHECKED));
+
+    EnableMenuItem(app->hmenu, IDM_ANNO_BG_IMG_CLEAR, MF_BYCOMMAND | (app->anno.has_bg_img ? MF_ENABLED : MF_GRAYED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BGFIT_COVER,   MF_BYCOMMAND | (app->anno.bg_img_fit == ANNO_BGFIT_COVER ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BGFIT_CONTAIN, MF_BYCOMMAND | (app->anno.bg_img_fit == ANNO_BGFIT_CONTAIN ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BGFIT_STRETCH, MF_BYCOMMAND | (app->anno.bg_img_fit == ANNO_BGFIT_STRETCH ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BGFIT_TILE,    MF_BYCOMMAND | (app->anno.bg_img_fit == ANNO_BGFIT_TILE ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BGFIT_CENTER,  MF_BYCOMMAND | (app->anno.bg_img_fit == ANNO_BGFIT_CENTER ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_AUTO_PROC,  MF_BYCOMMAND | (app->anno.bg_img_auto ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_OP_20,      MF_BYCOMMAND | (app->anno.bg_img_opacity == 20 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_OP_35,      MF_BYCOMMAND | (app->anno.bg_img_opacity == 35 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_OP_55,      MF_BYCOMMAND | (app->anno.bg_img_opacity == 55 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_OP_80,      MF_BYCOMMAND | (app->anno.bg_img_opacity == 80 ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_ANNO_BG_OP_100,     MF_BYCOMMAND | (app->anno.bg_img_opacity == 100 ? MF_CHECKED : MF_UNCHECKED));
 }
 
 static void update_title(AppState* app) {
@@ -555,6 +1212,9 @@ static void update_title(AppState* app) {
 
     if (app->is_demo) {
         xp_wcscat_s(title, MAX_PATH + 96, i18n_get(STR_SHOWCASE_TITLE));
+        xp_wcscat_s(title, MAX_PATH + 96, L" [");
+        xp_wcscat_s(title, MAX_PATH + 96, i18n_get(STR_STAT_READONLY));
+        xp_wcscat_s(title, MAX_PATH + 96, L"]");
     } else if (!app->file_path[0]) {
         xp_wcscat_s(title, MAX_PATH + 96, i18n_get(STR_UNTITLED));
         xp_wcscat_s(title, MAX_PATH + 96, L" - ");
@@ -620,7 +1280,7 @@ static void run_find_query(AppState* app, int jump_to_first) {
         }
     }
     update_find_count_label(app);
-    if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, NULL, FALSE);
+    invalidate_doc_full(app);
 }
 
 static void find_step(AppState* app, int delta) {
@@ -630,29 +1290,35 @@ static void find_step(AppState* app, int delta) {
     if (app->cur_match < 0) app->cur_match = app->match_count - 1;
     update_find_count_label(app);
     scroll_doc_to(app, app->matches[app->cur_match].doc_y - 80);
-    InvalidateRect(app->hwnd_doc, NULL, FALSE);
+    invalidate_doc_full(app);
 }
 
-static void relayout_document(AppState* app) {
+static void relayout_document(AppState* app, int force) {
     RECT rc;
-    HDC hdc;
-    int view_w;
+    int view_w, sb_w;
     if (!app->hwnd_doc || !app->doc) return;
     GetClientRect(app->hwnd_doc, &rc);
-    view_w = rc.right - rc.left;
+    sb_w = get_doc_scrollbar_w(app);
+    view_w = (rc.right - rc.left) - sb_w;
     if (view_w < 100) view_w = 100;
 
-    hdc = GetDC(app->hwnd_doc);
-    if (hdc) {
-        layout_build(&app->layout, app->doc, hdc, &app->fc, view_w, app->wide_mode);
-        ReleaseDC(app->hwnd_doc, hdc);
+    if (force || !app->layout_valid || view_w != app->layout.viewport_w ||
+        app->wide_mode != app->layout_wide_mode) {
+        HDC hdc = GetDC(app->hwnd_doc);
+        if (hdc) {
+            layout_build(&app->layout, app->doc, hdc, &app->fc, view_w, app->wide_mode);
+            ReleaseDC(app->hwnd_doc, hdc);
+        }
+        app->layout_valid     = 1;
+        app->layout_wide_mode = app->wide_mode;
+        app->last_active_toc  = layout_active_toc_index(&app->layout, app->doc, app->scroll_y);
+        if (app->show_find && app->find_query[0]) {
+            run_find_query(app, 0);
+        }
+        if (app->hwnd_sidebar) InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
     }
     sync_doc_scrollbar(app);
-    if (app->show_find && app->find_query[0]) {
-        run_find_query(app, 0);
-    }
-    InvalidateRect(app->hwnd_doc, NULL, FALSE);
-    if (app->hwnd_sidebar) InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
+    invalidate_doc_full(app);
     InvalidateRect(app->hwnd_main, NULL, FALSE);
 }
 
@@ -661,6 +1327,7 @@ static void arrange_children(AppState* app) {
     int w, h, status_h, body_y, body_h;
     int side_w, split_w, work_x, work_w;
     int find_h = 0, pane_y, pane_h;
+    HDWP hdwp;
 
     if (!app->hwnd_main) return;
     GetClientRect(app->hwnd_main, &rc);
@@ -686,11 +1353,6 @@ static void arrange_children(AppState* app) {
     work_w = w - work_x;
     if (work_w < 0) work_w = 0;
 
-    if (app->hwnd_sidebar) {
-        ShowWindow(app->hwnd_sidebar, SW_SHOW);
-        MoveWindow(app->hwnd_sidebar, 0, body_y, side_w, body_h, TRUE);
-    }
-
     if (app->show_find && app->edit_mode != MODE_EDIT) {
         find_h = get_find_h(app);
     }
@@ -698,28 +1360,49 @@ static void arrange_children(AppState* app) {
     pane_h = body_h - find_h;
     if (pane_h < 0) pane_h = 0;
 
-    /* Editor / Preview split layout */
+    /* Batch all child window moves into a single atomic DeferWindowPos commit */
+    hdwp = BeginDeferWindowPos(4);
+    if (app->hwnd_sidebar) {
+        UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_sidebar, NULL, 0, body_y, side_w, body_h, fl);
+        else SetWindowPos(app->hwnd_sidebar, NULL, 0, body_y, side_w, body_h, fl);
+    }
+
     if (app->edit_mode == MODE_READ) {
         app->ed_split_x = -1;
-        if (app->hwnd_editor) ShowWindow(app->hwnd_editor, SW_HIDE);
+        if (app->hwnd_editor) {
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_editor, NULL, 0, 0, 0, 0, fl);
+            else ShowWindow(app->hwnd_editor, SW_HIDE);
+        }
         if (app->hwnd_doc) {
-            ShowWindow(app->hwnd_doc, SW_SHOW);
-            MoveWindow(app->hwnd_doc, work_x, pane_y, work_w, pane_h, TRUE);
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_doc, NULL, work_x, pane_y, work_w, pane_h, fl);
+            else SetWindowPos(app->hwnd_doc, NULL, work_x, pane_y, work_w, pane_h, fl);
         }
         if (app->hwnd_find) {
-            ShowWindow(app->hwnd_find, app->show_find ? SW_SHOW : SW_HIDE);
-            if (app->show_find) MoveWindow(app->hwnd_find, work_x, body_y, work_w, find_h, TRUE);
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | (app->show_find ? SWP_SHOWWINDOW : (SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE));
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_find, NULL, work_x, body_y, work_w, find_h, fl);
+            else SetWindowPos(app->hwnd_find, NULL, work_x, body_y, work_w, find_h, fl);
         }
     } else if (app->edit_mode == MODE_EDIT) {
         app->ed_split_x = -1;
-        if (app->hwnd_find) ShowWindow(app->hwnd_find, SW_HIDE);
-        if (app->hwnd_doc)  ShowWindow(app->hwnd_doc, SW_HIDE);
+        if (app->hwnd_find) {
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_find, NULL, 0, 0, 0, 0, fl);
+            else ShowWindow(app->hwnd_find, SW_HIDE);
+        }
+        if (app->hwnd_doc) {
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_HIDEWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_doc, NULL, 0, 0, 0, 0, fl);
+            else ShowWindow(app->hwnd_doc, SW_HIDE);
+        }
         if (app->hwnd_editor) {
-            ShowWindow(app->hwnd_editor, SW_SHOW);
-            MoveWindow(app->hwnd_editor, work_x, body_y, work_w, body_h, TRUE);
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_editor, NULL, work_x, body_y, work_w, body_h, fl);
+            else SetWindowPos(app->hwnd_editor, NULL, work_x, body_y, work_w, body_h, fl);
         }
     } else {
-        /* MODE_SPLIT: Left = Editor, Right = Live Preview */
         int sw = get_splitter_w(app);
         int ed_w = MulDiv(work_w - sw, app->edit_split_pct, 100);
         int doc_x, doc_w;
@@ -732,18 +1415,22 @@ static void arrange_children(AppState* app) {
         if (doc_w < 0) doc_w = 0;
 
         if (app->hwnd_editor) {
-            ShowWindow(app->hwnd_editor, SW_SHOW);
-            MoveWindow(app->hwnd_editor, work_x, body_y, ed_w, body_h, TRUE);
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_editor, NULL, work_x, body_y, ed_w, body_h, fl);
+            else SetWindowPos(app->hwnd_editor, NULL, work_x, body_y, ed_w, body_h, fl);
         }
         if (app->hwnd_find) {
-            ShowWindow(app->hwnd_find, app->show_find ? SW_SHOW : SW_HIDE);
-            if (app->show_find) MoveWindow(app->hwnd_find, doc_x, body_y, doc_w, find_h, TRUE);
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | (app->show_find ? SWP_SHOWWINDOW : (SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE));
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_find, NULL, doc_x, body_y, doc_w, find_h, fl);
+            else SetWindowPos(app->hwnd_find, NULL, doc_x, body_y, doc_w, find_h, fl);
         }
         if (app->hwnd_doc) {
-            ShowWindow(app->hwnd_doc, SW_SHOW);
-            MoveWindow(app->hwnd_doc, doc_x, pane_y, doc_w, pane_h, TRUE);
+            UINT fl = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if (hdwp) hdwp = DeferWindowPos(hdwp, app->hwnd_doc, NULL, doc_x, pane_y, doc_w, pane_h, fl);
+            else SetWindowPos(app->hwnd_doc, NULL, doc_x, pane_y, doc_w, pane_h, fl);
         }
     }
+    if (hdwp) EndDeferWindowPos(hdwp);
 
     /* Arrange Find Bar child controls inside hwnd_find */
     if (app->show_find && app->hwnd_find && IsWindowVisible(app->hwnd_find)) {
@@ -766,7 +1453,7 @@ static void arrange_children(AppState* app) {
         MoveWindow(app->hwnd_find_close, cx, pad, close_w, ch, TRUE);
     }
 
-    relayout_document(app);
+    relayout_document(app, 0);
 }
 
 /* =========================================================================
@@ -814,7 +1501,7 @@ static int sync_buffer_from_editor(AppState* app) {
     size_t ulen = 0;
     char* u8;
 
-    if (!app->hwnd_editor) return 0;
+    if (!app->hwnd_editor || app->is_demo) return 0;
     wlen = GetWindowTextLengthW(app->hwnd_editor);
     wbuf = (WCHAR*)xp_malloc(((size_t)wlen + 2) * sizeof(WCHAR));
     if (!wbuf) return 0;
@@ -853,6 +1540,11 @@ static void record_file_stamp(AppState* app) {
 
 static int save_current_file(AppState* app, int force_dialog) {
     WCHAR target[MAX_PATH];
+    if (app->is_demo) {
+        MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_DEMO_NO_SAVE),
+                    i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+        return 0;
+    }
     if (app->edit_mode != MODE_READ) {
         sync_buffer_from_editor(app);
     }
@@ -888,16 +1580,18 @@ static int save_current_file(AppState* app, int force_dialog) {
     app->encoding = XP_ENC_UTF8;
     if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETMODIFY, FALSE, 0);
     record_file_stamp(app);
+    /* Update bound document hash without modifying .md or wiping live annotations */
+    anno_bind_document(&app->anno, app->raw_utf8, app->raw_len, target, 0);
     update_title(app);
-    update_menubar_quick_items(app);
     InvalidateRect(app->hwnd_main, NULL, FALSE);
+    save_app_config(app);
     return 1;
 }
 
 /* Returns 1 to proceed, 0 to cancel */
 static int confirm_discard_unsaved(AppState* app) {
     int res;
-    if (!app->is_dirty) return 1;
+    if (app->is_demo || !app->is_dirty) return 1;
     res = MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_UNSAVED_PROMPT),
                       i18n_get(STR_APP_NAME), MB_ICONQUESTION | MB_YESNOCANCEL);
     if (res == IDCANCEL) return 0;
@@ -948,9 +1642,11 @@ static void parse_current_buffer(AppState* app, int keep_scroll) {
     if (!keep_scroll) app->side_scroll_y = 0;
     app->scroll_y = old_scroll;
 
+    anno_bind_document(&app->anno, app->raw_utf8, app->raw_len,
+                       app->is_demo ? L"demo.md" : (app->file_path[0] ? app->file_path : i18n_get(STR_UNTITLED)),
+                       0);
     update_title(app);
-    update_menu_checks(app);
-    relayout_document(app);
+    relayout_document(app, 1);
     scroll_doc_to(app, old_scroll);
 }
 
@@ -964,6 +1660,8 @@ static int new_document(AppState* app) {
     app->is_demo  = 0;
     app->is_dirty = 0;
     app->encoding = XP_ENC_UTF8;
+    if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETREADONLY, FALSE, 0);
+    anno_bind_document(&app->anno, app->raw_utf8, app->raw_len, i18n_get(STR_UNTITLED), 1);
     record_file_stamp(app);
     sync_editor_from_buffer(app);
     if (app->edit_mode == MODE_READ) app->edit_mode = MODE_SPLIT;
@@ -974,8 +1672,10 @@ static int new_document(AppState* app) {
 }
 
 static int load_demo(AppState* app, int record_hist) {
+    int was_editing;
     if (record_hist && !confirm_discard_unsaved(app)) return 0;
     if (record_hist) push_history(app);
+    KillTimer(app->hwnd_main, TIMER_PREVIEW);
     xp_free(app->raw_utf8);
     app->raw_len  = xp_strlen(DEMO_MARKDOWN_UTF8);
     app->raw_utf8 = xp_strdup_n(DEMO_MARKDOWN_UTF8, app->raw_len);
@@ -983,9 +1683,16 @@ static int load_demo(AppState* app, int record_hist) {
     app->is_demo  = 1;
     app->is_dirty = 0;
     app->encoding = XP_ENC_UTF8;
+    was_editing = (app->edit_mode != MODE_READ);
+    app->edit_mode = MODE_READ;
+    if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETREADONLY, TRUE, 0);
+    anno_bind_document(&app->anno, app->raw_utf8, app->raw_len, L"demo.md", 1);
     record_file_stamp(app);
     sync_editor_from_buffer(app);
     parse_current_buffer(app, 0);
+    if (was_editing) arrange_children(app);
+    if (app->hwnd_doc) SetFocus(app->hwnd_doc);
+    save_app_config(app);
     return 1;
 }
 
@@ -993,6 +1700,7 @@ static int load_file(AppState* app, const WCHAR* path, int keep_scroll, int reco
     size_t len = 0;
     XpEncoding enc = XP_ENC_UTF8;
     char* data;
+    int switching_doc;
 
     if (!path || !path[0]) return 0;
     if (record_hist && !confirm_discard_unsaved(app)) return 0;
@@ -1006,6 +1714,7 @@ static int load_file(AppState* app, const WCHAR* path, int keep_scroll, int reco
         return 0;
     }
 
+    switching_doc = (!keep_scroll || app->is_demo || xp_wcsicmp(path, app->file_path) != 0);
     if (record_hist) push_history(app);
     xp_free(app->raw_utf8);
     app->raw_utf8 = data;
@@ -1014,13 +1723,21 @@ static int load_file(AppState* app, const WCHAR* path, int keep_scroll, int reco
     app->is_demo  = 0;
     app->is_dirty = 0;
     xp_wcscpy_s(app->file_path, MAX_PATH, path);
+    if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETREADONLY, FALSE, 0);
+    anno_bind_document(&app->anno, app->raw_utf8, app->raw_len, path, switching_doc);
     record_file_stamp(app);
     sync_editor_from_buffer(app);
     parse_current_buffer(app, keep_scroll);
+    save_app_config(app);
     return 1;
 }
 
 static void set_edit_mode(AppState* app, EditMode mode) {
+    if (app->is_demo && mode != MODE_READ) {
+        MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_DEMO_READONLY),
+                    i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+        return;
+    }
     if (app->edit_mode == mode) return;
     if (app->edit_mode != MODE_READ && mode == MODE_READ) {
         KillTimer(app->hwnd_main, TIMER_PREVIEW);
@@ -1031,7 +1748,6 @@ static void set_edit_mode(AppState* app, EditMode mode) {
     }
     app->edit_mode = mode;
     update_menu_checks(app);
-    update_menubar_quick_items(app);
     arrange_children(app);
     if (mode != MODE_READ && app->hwnd_editor) SetFocus(app->hwnd_editor);
     else if (app->hwnd_doc) SetFocus(app->hwnd_doc);
@@ -1125,7 +1841,9 @@ static void load_lang_pack_dialog(AppState* app) {
     ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (GetOpenFileNameW(&ofn)) {
         if (i18n_load_file(buf) > 0) {
+            xp_wcscpy_s(app->custom_lang_path, MAX_PATH, buf);
             refresh_localized_ui(app);
+            save_app_config(app);
             MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_LANG_LOADED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
         } else {
             MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_LANG_FAIL), i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
@@ -1149,6 +1867,216 @@ static void export_lang_template_dialog(AppState* app) {
         if (i18n_export_template(buf)) {
             MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_LANG_EXPORTED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
         }
+    }
+}
+
+static void get_doc_theme(const AppState* app, Theme* out) {
+    theme_build_effective(out, app->theme_id,
+                          app->anno.has_custom_bg, app->anno.custom_bg,
+                          app->anno.has_custom_fg, app->anno.custom_fg);
+}
+
+static void format_hex_w(COLORREF col, WCHAR out[10]) {
+    static const WCHAR HEXW[] = L"0123456789ABCDEF";
+    BYTE r = GetRValue(col), g = GetGValue(col), b = GetBValue(col);
+    out[0] = L'#';
+    out[1] = HEXW[r >> 4]; out[2] = HEXW[r & 15];
+    out[3] = HEXW[g >> 4]; out[4] = HEXW[g & 15];
+    out[5] = HEXW[b >> 4]; out[6] = HEXW[b & 15];
+    out[7] = 0;
+}
+
+static void remember_custom_color(AppState* app, COLORREF col) {
+    int i;
+    for (i = 0; i < 16; i++) {
+        if (app->custom_colors[i] == col) return;
+    }
+    memmove(&app->custom_colors[1], &app->custom_colors[0], 15 * sizeof(COLORREF));
+    app->custom_colors[0] = col;
+}
+
+static int pick_color_dialog(AppState* app, COLORREF init_col, COLORREF* out_col) {
+    CHOOSECOLORW cc;
+    memset(&cc, 0, sizeof(cc));
+    cc.lStructSize  = sizeof(cc);
+    cc.hwndOwner    = app->hwnd_main;
+    cc.lpCustColors = app->custom_colors;
+    cc.rgbResult    = init_col;
+    cc.Flags        = CC_FULLOPEN | CC_RGBINIT;
+    if (ChooseColorW(&cc)) {
+        *out_col = cc.rgbResult;
+        remember_custom_color(app, cc.rgbResult);
+        return 1;
+    }
+    return 0;
+}
+
+static void apply_ctx_menu_bg(const AppState* app, HMENU pop) {
+    if (app->hbr_menupopup) {
+        MENUINFO mi;
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize  = sizeof(mi);
+        mi.fMask   = MIM_BACKGROUND | MIM_APPLYTOSUBMENUS;
+        mi.hbrBack = app->hbr_menupopup;
+        SetMenuInfo(pop, &mi);
+    }
+}
+
+static void show_eyedropper_assign_menu(AppState* app, HWND hwnd, int x, int y, COLORREF col) {
+    HMENU pop = CreatePopupMenu();
+    POINT pt = { x, y };
+    WCHAR hex[10];
+    WCHAR lbl[96];
+
+    format_hex_w(col, hex);
+    app->picked_col = col;
+    remember_custom_color(app, col);
+    app->ctx_entry_count = 0;
+
+    xp_wcscpy_s(lbl, 96, i18n_get(STR_EYEDROP_SET_PEN)); xp_wcscat_s(lbl, 96, L"  "); xp_wcscat_s(lbl, 96, hex);
+    ctx_add_color(app, pop, IDM_EYEDROP_SET_PEN, lbl, col, 0);
+
+    xp_wcscpy_s(lbl, 96, i18n_get(STR_EYEDROP_SET_HL)); xp_wcscat_s(lbl, 96, L"  "); xp_wcscat_s(lbl, 96, hex);
+    ctx_add_color(app, pop, IDM_EYEDROP_SET_HL, lbl, col, 0);
+
+    xp_wcscpy_s(lbl, 96, i18n_get(STR_EYEDROP_SET_FG)); xp_wcscat_s(lbl, 96, L"  "); xp_wcscat_s(lbl, 96, hex);
+    ctx_add_color(app, pop, IDM_EYEDROP_SET_FG, lbl, col, 0);
+
+    xp_wcscpy_s(lbl, 96, i18n_get(STR_EYEDROP_SET_BG)); xp_wcscat_s(lbl, 96, L"  "); xp_wcscat_s(lbl, 96, hex);
+    ctx_add_color(app, pop, IDM_EYEDROP_SET_BG, lbl, col, 0);
+
+    ctx_add_sep(app, pop);
+    xp_wcscpy_s(lbl, 96, i18n_get(STR_EYEDROP_COPY_HEX)); xp_wcscat_s(lbl, 96, L"  "); xp_wcscat_s(lbl, 96, hex);
+    ctx_add_item(app, pop, IDM_EYEDROP_COPY_HEX, lbl, 0);
+
+    apply_ctx_menu_bg(app, pop);
+    ClientToScreen(hwnd, &pt);
+    TrackPopupMenu(pop, TPM_RIGHTBUTTON, pt.x, pt.y, 0, app->hwnd_main, NULL);
+    DestroyMenu(pop);
+}
+
+static void save_mdnote_dialog(AppState* app) {
+    OPENFILENAMEW ofn;
+    WCHAR buf[MAX_PATH];
+    if (app->edit_mode != MODE_READ) {
+        sync_buffer_from_editor(app);
+        anno_bind_document(&app->anno, app->raw_utf8, app->raw_len,
+                           app->is_demo ? L"demo.md" : (app->file_path[0] ? app->file_path : i18n_get(STR_UNTITLED)),
+                           0);
+    }
+    memset(&ofn, 0, sizeof(ofn));
+    if (app->anno.mdnote_path[0]) {
+        xp_wcscpy_s(buf, MAX_PATH, app->anno.mdnote_path);
+    } else if (!app->is_demo && app->file_path[0]) {
+        xp_wcscpy_s(buf, MAX_PATH, app->file_path);
+        xp_wcscat_s(buf, MAX_PATH, L".mdnote");
+    } else {
+        xp_wcscpy_s(buf, MAX_PATH, L"notes.mdnote");
+    }
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"Shinkou MDNote (*.mdnote)\0*.mdnote\0All Files (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = buf;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = L"mdnote";
+    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&ofn)) {
+        if (anno_save_file(&app->anno, buf)) {
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_NOTE_SAVED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+        } else {
+            WCHAR msg[MAX_PATH + 96];
+            xp_wcscpy_s(msg, MAX_PATH + 96, i18n_get(STR_MSG_NOTE_SAVE_FAIL));
+            xp_wcscat_s(msg, MAX_PATH + 96, buf);
+            MessageBoxW(app->hwnd_main, msg, i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+        }
+    }
+}
+
+static void import_mdnote_path(AppState* app, const WCHAR* buf) {
+    WCHAR exp_name[MAX_PATH];
+    char exp_hash[65];
+    AnnoImportResult res;
+    if (app->edit_mode != MODE_READ) {
+        sync_buffer_from_editor(app);
+        anno_bind_document(&app->anno, app->raw_utf8, app->raw_len,
+                           app->is_demo ? L"demo.md" : (app->file_path[0] ? app->file_path : i18n_get(STR_UNTITLED)),
+                           0);
+    }
+    res = anno_import_file(&app->anno, buf, exp_name, MAX_PATH, exp_hash);
+    if (res == ANNO_IMPORT_OK) {
+        invalidate_doc_full(app);
+        InvalidateRect(app->hwnd_main, NULL, FALSE);
+        MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_NOTE_IMPORT_OK), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+    } else if (res == ANNO_IMPORT_ERR_MISMATCH) {
+        WCHAR msg[MAX_PATH + 384];
+        xp_wcscpy_s(msg, MAX_PATH + 384, i18n_get(STR_MSG_NOTE_MISMATCH));
+        xp_wcscat_s(msg, MAX_PATH + 384, exp_name[0] ? exp_name : L"(unknown)");
+        xp_wcscat_s(msg, MAX_PATH + 384, i18n_get(STR_MSG_NOTE_MISMATCH_TAIL));
+        MessageBoxW(app->hwnd_main, msg, i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+    } else if (res == ANNO_IMPORT_ERR_FORMAT) {
+        MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_NOTE_FORMAT_ERR), i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+    } else {
+        WCHAR msg[MAX_PATH + 96];
+        xp_wcscpy_s(msg, MAX_PATH + 96, i18n_get(STR_MSG_NOTE_OPEN_FAIL));
+        xp_wcscat_s(msg, MAX_PATH + 96, buf);
+        MessageBoxW(app->hwnd_main, msg, i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+    }
+}
+
+static void import_mdnote_dialog(AppState* app) {
+    OPENFILENAMEW ofn;
+    WCHAR buf[MAX_PATH];
+    memset(&ofn, 0, sizeof(ofn));
+    buf[0] = 0;
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"Shinkou MDNote (*.mdnote)\0*.mdnote\0All Files (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = buf;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (GetOpenFileNameW(&ofn)) {
+        import_mdnote_path(app, buf);
+    }
+}
+
+static int set_bg_image_path(AppState* app, const WCHAR* path) {
+    int iw = 0, ih = 0;
+    HBITMAP probe;
+    if (!path || !path[0]) return 0;
+    probe = xp_img_load_file(path, &iw, &ih);
+    if (!probe || iw <= 0 || ih <= 0) {
+        WCHAR msg[MAX_PATH + 96];
+        if (probe) DeleteObject(probe);
+        xp_wcscpy_s(msg, MAX_PATH + 96, i18n_get(STR_MSG_BG_IMG_FAIL));
+        xp_wcscat_s(msg, MAX_PATH + 96, path);
+        MessageBoxW(app->hwnd_main, msg, i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+        return 0;
+    }
+    render_bg_cache_adopt_raw(&app->bg_cache, path, probe, iw, ih);
+    anno_push_undo(&app->anno);
+    app->anno.has_bg_img = 1;
+    xp_wcscpy_s(app->anno.bg_img_path, MAX_PATH, path);
+    app->anno.dirty = 1;
+    invalidate_doc_full(app);
+    InvalidateRect(app->hwnd_main, NULL, FALSE);
+    save_app_config(app);
+    return 1;
+}
+
+static void choose_bg_image_dialog(AppState* app) {
+    OPENFILENAMEW ofn;
+    WCHAR buf[MAX_PATH];
+    memset(&ofn, 0, sizeof(ofn));
+    buf[0] = 0;
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"Image Files (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif)\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif\0All Files (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = buf;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
+    if (GetOpenFileNameW(&ofn)) {
+        set_bg_image_path(app, buf);
     }
 }
 
@@ -1195,15 +2123,18 @@ static void activate_link(AppState* app, int32_t link_idx) {
 }
 
 static void apply_theme(AppState* app, ThemeId id) {
+    const Theme* th;
     app->theme_id = id;
-    xp_set_dark_titlebar(app->hwnd_main, theme_get(id)->is_dark);
-    if (app->hbr_editor) { DeleteObject(app->hbr_editor); app->hbr_editor = NULL; }
-    update_menu_checks(app);
-    InvalidateRect(app->hwnd_main, NULL, TRUE);
-    if (app->hwnd_sidebar) InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
-    if (app->hwnd_editor)  InvalidateRect(app->hwnd_editor, NULL, TRUE);
-    if (app->hwnd_doc)     InvalidateRect(app->hwnd_doc, NULL, FALSE);
-    if (app->hwnd_find)    InvalidateRect(app->hwnd_find, NULL, TRUE);
+    th = theme_get(id);
+    xp_set_dark_titlebar(app->hwnd_main, th->is_dark);
+    xp_set_control_dark_theme(app->hwnd_editor, th->is_dark);
+    xp_set_control_dark_theme(app->hwnd_find_edit, th->is_dark);
+    if (app->hbr_editor)    { DeleteObject(app->hbr_editor); app->hbr_editor = NULL; }
+    if (app->hbr_find_edit) { DeleteObject(app->hbr_find_edit); app->hbr_find_edit = NULL; }
+    apply_menu_theme(app);
+    invalidate_doc_full(app);
+    RedrawWindow(app->hwnd_main, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+    save_app_config(app);
 }
 
 static void set_zoom(AppState* app, int new_zoom) {
@@ -1213,7 +2144,8 @@ static void set_zoom(AppState* app, int new_zoom) {
     app->zoom_pct = new_zoom;
     font_cache_reset(&app->fc, app->dpi, app->zoom_pct);
     recreate_ui_fonts(app);
-    relayout_document(app);
+    relayout_document(app, 1);
+    save_app_config(app);
 }
 
 static void open_find_bar(AppState* app) {
@@ -1266,7 +2198,7 @@ static LRESULT CALLBACK editor_edit_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
         int ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (wp == VK_TAB && !ctrl) {
-            SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"    ");
+            if (!app->is_demo) SendMessageW(hwnd, EM_REPLACESEL, TRUE, (LPARAM)L"    ");
             return 0;
         }
         if (wp == VK_F2) {
@@ -1315,6 +2247,29 @@ static LRESULT CALLBACK find_bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             DeleteObject(br);
             EndPaint(hwnd, &ps);
             return 0;
+        }
+        case WM_CTLCOLOREDIT: {
+            if ((HWND)lp == app->hwnd_find_edit) {
+                HDC hdc = (HDC)wp;
+                const Theme* th = theme_get(app->theme_id);
+                SetTextColor(hdc, th->fg);
+                SetBkColor(hdc, th->code_bg);
+                if (!app->hbr_find_edit || app->find_edit_bg_col != th->code_bg) {
+                    if (app->hbr_find_edit) DeleteObject(app->hbr_find_edit);
+                    app->hbr_find_edit = CreateSolidBrush(th->code_bg);
+                    app->find_edit_bg_col = th->code_bg;
+                }
+                return (LRESULT)app->hbr_find_edit;
+            }
+            break;
+        }
+        case WM_DRAWITEM: {
+            DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lp;
+            if (dis && dis->CtlType == ODT_BUTTON) {
+                draw_themed_button(app, dis, theme_get(app->theme_id)->status_bg);
+                return TRUE;
+            }
+            break;
         }
         case WM_CTLCOLORSTATIC: {
             HDC hdc = (HDC)wp;
@@ -1493,6 +2448,60 @@ static LRESULT CALLBACK sidebar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* Find closest laid-out document text line vertically near a finished stroke (for auto-align!) */
+static int find_nearest_text_line_for_stroke(const AppState* app,
+                                             int32_t* out_top10, int32_t* out_base10, int32_t* out_bot10) {
+    const AnnoStroke* s;
+    int32_t dy_sum = 0, avg_y10;
+    int avg_y, best_dist = 0x7FFFFFFF;
+    int found = 0;
+    uint32_t i, bi, li, ci;
+    const LayoutLine* best_ln = NULL;
+
+    if (app->anno.stroke_count == 0 || !app->doc || app->layout.block_count == 0) return 0;
+    s = &app->anno.strokes[app->anno.stroke_count - 1];
+    if (s->pt_count == 0) return 0;
+    for (i = 0; i < s->pt_count; i++) dy_sum += (s->pts[i].y - s->pts[0].y);
+    avg_y10 = s->pts[0].y + (dy_sum / (int32_t)s->pt_count);
+    avg_y = anno_from_logical10(avg_y10, app->dpi, app->zoom_pct);
+
+    bi = layout_first_visible_block(&app->layout, avg_y > 48 ? avg_y - 48 : 0);
+    for (; bi < app->layout.block_count; bi++) {
+        const LayoutBlock* lb = &app->layout.blocks[bi];
+        if (lb->y_top > avg_y + 48) break;
+        for (li = 0; li < lb->line_count; li++) {
+            const LayoutLine* ln = &app->layout.lines[lb->line_start + li];
+            int mid = ln->y + ln->height / 2;
+            int d = avg_y > mid ? (avg_y - mid) : (mid - avg_y);
+            if (d <= ln->height + 8 && d < best_dist) {
+                best_dist = d;
+                best_ln = ln;
+                found = 1;
+            }
+        }
+        for (ci = 0; ci < lb->cell_count; ci++) {
+            const LayoutCellBox* cb = &app->layout.cells[lb->cell_start + ci];
+            for (li = 0; li < cb->line_count; li++) {
+                const LayoutLine* ln = &app->layout.lines[cb->line_start + li];
+                int mid = ln->y + ln->height / 2;
+                int d = avg_y > mid ? (avg_y - mid) : (mid - avg_y);
+                if (d <= ln->height + 8 && d < best_dist) {
+                    best_dist = d;
+                    best_ln = ln;
+                    found = 1;
+                }
+            }
+        }
+    }
+    if (found && best_ln) {
+        *out_top10  = anno_to_logical10(best_ln->y, app->dpi, app->zoom_pct);
+        *out_base10 = anno_to_logical10(best_ln->y + best_ln->baseline, app->dpi, app->zoom_pct);
+        *out_bot10  = anno_to_logical10(best_ln->y + best_ln->height, app->dpi, app->zoom_pct);
+        return 1;
+    }
+    return 0;
+}
+
 /* =========================================================================
  * Document Viewport Window Proc
  * ========================================================================= */
@@ -1507,22 +2516,77 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             HDC hdc = BeginPaint(hwnd, &ps);
             RECT rc;
             HDC mem;
-            RenderViewState vst;
+            Theme doc_th;
+            int need_full = 0;
             GetClientRect(hwnd, &rc);
+            if (!app->surf_doc.mem_dc || app->surf_doc.w != rc.right || app->surf_doc.h != rc.bottom) {
+                need_full = 1;
+            }
             mem = render_surface_begin(&app->surf_doc, hdc, rc.right, rc.bottom);
-            vst.scroll_y       = app->scroll_y;
-            vst.has_selection  = app->has_selection;
-            vst.sel_start      = app->sel_anchor;
-            vst.sel_end        = app->sel_end;
-            vst.hover_link_idx = app->hover_link_idx;
-            vst.hover_copy_blk = app->hover_copy_blk;
-            vst.copied_blk     = app->copied_blk;
-            vst.matches        = app->matches;
-            vst.match_count    = app->match_count;
-            vst.cur_match      = app->cur_match;
-            render_document(mem, rc.right, rc.bottom, app->doc, &app->layout,
-                            theme_get(app->theme_id), &app->fc, &vst);
-            render_surface_present(&app->surf_doc, hdc, 0, 0, rc.right, rc.bottom);
+            get_doc_theme(app, &doc_th);
+            if (need_full || app->doc_dirty) {
+                RenderViewState vst;
+                memset(&vst, 0, sizeof(vst));
+                vst.scroll_y       = app->scroll_y;
+                vst.has_selection  = app->has_selection;
+                vst.sel_start      = app->sel_anchor;
+                vst.sel_end        = app->sel_end;
+                vst.hover_link_idx = app->hover_link_idx;
+                vst.hover_copy_blk = app->hover_copy_blk;
+                vst.copied_blk     = app->copied_blk;
+                vst.matches        = app->matches;
+                vst.match_count    = app->match_count;
+                vst.cur_match      = app->cur_match;
+                vst.anno           = &app->anno;
+                vst.bg_cache       = &app->bg_cache;
+                vst.scroll_w       = get_doc_scrollbar_w(app);
+                vst.sb_hover       = app->hover_vscroll;
+                vst.sb_dragging    = app->dragging_vscroll;
+                vst.eyedrop_active = 0; /* Keep retained surf_doc 100% pure document pixels! */
+                if (!need_full && !app->doc_dirty_full) {
+                    vst.has_clip = 1;
+                    vst.clip_rc  = app->doc_dirty_rc;
+                }
+                render_document(mem, rc.right, rc.bottom, app->doc, &app->layout,
+                                &doc_th, &app->fc, &vst);
+                app->doc_dirty = 0;
+                app->doc_dirty_full = 0;
+            }
+
+            /* Present ONLY ps.rcPaint from retained surf_doc (0.05ms on menu close / expose / eyedropper!) */
+            {
+                int px = ps.rcPaint.left;
+                int py = ps.rcPaint.top;
+                int pw = ps.rcPaint.right - px;
+                int ph = ps.rcPaint.bottom - py;
+                int show_ed = (app->anno.active_tool == ANNO_TOOL_EYEDROPPER && app->eyedrop_hover);
+                if (show_ed) {
+                    RECT brc;
+                    int bw, bh;
+                    render_eyedropper_rect(rc.right, rc.bottom, get_doc_scrollbar_w(app),
+                                           &app->fc, app->eyedrop_x, app->eyedrop_y, &brc);
+                    bw = brc.right - brc.left;
+                    bh = brc.bottom - brc.top;
+                    if (pw > 0 && ph > 0) {
+                        int sv = SaveDC(hdc);
+                        ExcludeClipRect(hdc, brc.left, brc.top, brc.right, brc.bottom);
+                        BitBlt(hdc, px, py, pw, ph, app->surf_doc.mem_dc, px, py, SRCCOPY);
+                        RestoreDC(hdc, sv);
+                    }
+                    if (bw > 0 && bh > 0) {
+                        HDC bdc = render_surface_begin(&app->surf_badge, hdc, bw, bh);
+                        BitBlt(bdc, 0, 0, bw, bh, app->surf_doc.mem_dc, brc.left, brc.top, SRCCOPY);
+                        SetViewportOrgEx(bdc, -brc.left, -brc.top, NULL);
+                        render_eyedropper_badge(bdc, rc.right, rc.bottom, get_doc_scrollbar_w(app),
+                                                &doc_th, &app->fc,
+                                                app->eyedrop_x, app->eyedrop_y, app->eyedrop_col);
+                        SetViewportOrgEx(bdc, 0, 0, NULL);
+                        BitBlt(hdc, brc.left, brc.top, bw, bh, bdc, 0, 0, SRCCOPY);
+                    }
+                } else if (pw > 0 && ph > 0) {
+                    BitBlt(hdc, px, py, pw, ph, app->surf_doc.mem_dc, px, py, SRCCOPY);
+                }
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -1569,15 +2633,102 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_LBUTTONDOWN: {
             int x = (short)LOWORD(lp);
             int y = (short)HIWORD(lp);
-            HDC hdc = GetDC(hwnd);
+            HDC hdc;
             HitResult hit;
+            RECT rc;
+            int sb_w = get_doc_scrollbar_w(app);
+            int ty = 0, th_px = 0;
+
             SetFocus(hwnd);
             app->down_pt.x = x;
             app->down_pt.y = y;
+
+            /* Custom themed vertical scrollbar hit test (right strip of doc viewport) */
+            GetClientRect(hwnd, &rc);
+            if (x >= rc.right - sb_w &&
+                render_doc_scrollbar_metrics(rc.bottom, app->layout.total_height, app->scroll_y, app->dpi, &ty, &th_px)) {
+                if (y >= ty && y <= ty + th_px) {
+                    RECT sbrc = { rc.right - sb_w, 0, rc.right, rc.bottom };
+                    app->dragging_vscroll = 1;
+                    app->vscroll_drag_off = y - ty;
+                    SetCapture(hwnd);
+                    invalidate_doc_rect(app, &sbrc);
+                } else if (y < ty) {
+                    scroll_doc_to(app, app->scroll_y - (rc.bottom - font_scale_px(&app->fc, 48)));
+                } else {
+                    scroll_doc_to(app, app->scroll_y + (rc.bottom - font_scale_px(&app->fc, 48)));
+                }
+                return 0;
+            }
+
+            if (app->anno.active_tool == ANNO_TOOL_EYEDROPPER) {
+                COLORREF col = app->eyedrop_col;
+                if (app->surf_doc.mem_dc) {
+                    COLORREF px = GetPixel(app->surf_doc.mem_dc, x, y);
+                    if (px != CLR_INVALID) col = px;
+                }
+                app->eyedrop_hover = 0;
+                if (app->has_last_eyedrop_rc) {
+                    InvalidateRect(hwnd, &app->last_eyedrop_rc, FALSE);
+                    app->has_last_eyedrop_rc = 0;
+                }
+                show_eyedropper_assign_menu(app, hwnd, x, y, col);
+                return 0;
+            }
+
+            if (app->anno.active_tool == ANNO_TOOL_PEN || app->anno.active_tool == ANNO_TOOL_MARKER) {
+                int32_t x10 = anno_to_logical10(x - app->layout.content_x, app->dpi, app->zoom_pct);
+                int32_t y10 = anno_to_logical10(y + app->scroll_y, app->dpi, app->zoom_pct);
+                int is_marker = (app->anno.active_tool == ANNO_TOOL_MARKER);
+                int wpx = is_marker ? (app->anno.pen_width < 10 ? 14 : app->anno.pen_width) : app->anno.pen_width;
+                uint8_t alpha = is_marker ? 96 : 255;
+                int pad = font_scale_px(&app->fc, wpx) / 2 + 6;
+                RECT drc = { x - pad, y - pad, x + pad + 1, y + pad + 1 };
+                anno_push_undo(&app->anno);
+                anno_stroke_begin(&app->anno, app->anno.pen_color, wpx, alpha, x10, y10);
+                app->drawing_stroke = 1;
+                app->active_stroke_rc = drc;
+                app->has_active_stroke_rc = 1;
+                SetCapture(hwnd);
+                invalidate_doc_rect(app, &drc);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                return 0;
+            }
+
+            if (app->anno.active_tool == ANNO_TOOL_ERASER) {
+                int32_t x10 = anno_to_logical10(x - app->layout.content_x, app->dpi, app->zoom_pct);
+                int32_t y10 = anno_to_logical10(y + app->scroll_y, app->dpi, app->zoom_pct);
+                int has_hit = 0;
+                hit.valid = 0;
+                if (app->anno.hl_count > 0) {
+                    hdc = GetDC(hwnd);
+                    layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
+                    ReleaseDC(hwnd, hdc);
+                }
+                app->erasing_anno = 1;
+                app->erased_in_drag = 0;
+                SetCapture(hwnd);
+                /* Push undo snapshot lazily right before first actual erase in this swipe */
+                if (!app->erased_in_drag) {
+                    anno_push_undo(&app->anno);
+                }
+                if (anno_erase_stroke_at(&app->anno, x10, y10, 100)) has_hit = 1;
+                if (hit.valid && anno_remove_highlight_at(&app->anno, hit.flat_pos)) has_hit = 1;
+                if (has_hit) {
+                    app->erased_in_drag = 1;
+                    invalidate_doc_full(app);
+                    InvalidateRect(app->hwnd_main, NULL, FALSE);
+                } else {
+                    anno_discard_top_undo(&app->anno);
+                }
+                return 0;
+            }
+
+            hdc = GetDC(hwnd);
             layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
             ReleaseDC(hwnd, hdc);
 
-            if (hit.copy_block_idx >= 0) {
+            if (app->anno.active_tool == ANNO_TOOL_SELECT && hit.copy_block_idx >= 0) {
                 size_t clen = 0;
                 WCHAR* code = layout_copy_code_block(app->doc, (uint32_t)hit.copy_block_idx, &clen);
                 if (code) {
@@ -1585,7 +2736,7 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     xp_free(code);
                     app->copied_blk = hit.copy_block_idx;
                     SetTimer(app->hwnd_main, TIMER_COPIED, 1400, NULL);
-                    InvalidateRect(hwnd, NULL, FALSE);
+                    invalidate_doc_full(app);
                 }
                 return 0;
             }
@@ -1596,15 +2747,22 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 app->sel_anchor    = hit.flat_pos;
                 app->sel_end       = hit.flat_pos;
                 SetCapture(hwnd);
-                InvalidateRect(hwnd, NULL, FALSE);
+                invalidate_doc_full(app);
             }
             return 0;
         }
 
         case WM_LBUTTONDBLCLK: {
             int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-            HDC hdc = GetDC(hwnd);
+            HDC hdc;
             HitResult hit;
+            if (app->anno.active_tool == ANNO_TOOL_PEN ||
+                app->anno.active_tool == ANNO_TOOL_MARKER ||
+                app->anno.active_tool == ANNO_TOOL_ERASER ||
+                app->anno.active_tool == ANNO_TOOL_EYEDROPPER) {
+                return 0;
+            }
+            hdc = GetDC(hwnd);
             layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
             ReleaseDC(hwnd, hdc);
             if (hit.valid && app->layout.flat_text.len > 0) {
@@ -1616,53 +2774,222 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 a = p; b = p;
                 while (a > 0 && s[a - 1] != L' ' && s[a - 1] != L'\n' && s[a - 1] != L'\t') a--;
                 while (b < len && s[b] != L' ' && s[b] != L'\n' && s[b] != L'\t') b++;
-                app->has_selection = 1;
-                app->sel_anchor = a;
-                app->sel_end    = b;
-                InvalidateRect(hwnd, NULL, FALSE);
+                if (app->anno.active_tool == ANNO_TOOL_HIGHLIGHT && a < b) {
+                    anno_push_undo(&app->anno);
+                    anno_add_highlight(&app->anno, a, b, app->anno.hl_color);
+                    app->has_selection = 0;
+                    InvalidateRect(app->hwnd_main, NULL, FALSE);
+                } else {
+                    app->has_selection = 1;
+                    app->sel_anchor = a;
+                    app->sel_end    = b;
+                }
+                invalidate_doc_full(app);
             }
             return 0;
         }
 
         case WM_MOUSEMOVE: {
             int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-            HDC hdc = GetDC(hwnd);
+            HDC hdc;
             HitResult hit;
-            layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
-            ReleaseDC(hwnd, hdc);
+            RECT rc;
+            int sb_w = get_doc_scrollbar_w(app);
 
-            if (app->selecting) {
-                if (hit.valid && hit.flat_pos != app->sel_end) {
-                    app->sel_end = hit.flat_pos;
-                    InvalidateRect(hwnd, NULL, FALSE);
+            GetClientRect(hwnd, &rc);
+            if (app->dragging_vscroll) {
+                int ty = 0, th_px = 0;
+                if (render_doc_scrollbar_metrics(rc.bottom, app->layout.total_height, app->scroll_y, app->dpi, &ty, &th_px)) {
+                    int max_scroll = app->layout.total_height - rc.bottom;
+                    int travel = (rc.bottom - 4) - th_px;
+                    if (max_scroll > 0 && travel > 0) {
+                        int nty = y - app->vscroll_drag_off;
+                        int ny = MulDiv(nty - 2, max_scroll, travel);
+                        scroll_doc_to(app, ny);
+                    }
                 }
-                {
-                    RECT rc;
-                    GetClientRect(hwnd, &rc);
-                    if (y < 0) scroll_doc_to(app, app->scroll_y - 24);
-                    else if (y > rc.bottom) scroll_doc_to(app, app->scroll_y + 24);
-                }
+                SetCursor(LoadCursorW(NULL, IDC_ARROW));
                 return 0;
             }
 
-            if (hit.link_idx != app->hover_link_idx || hit.copy_block_idx != app->hover_copy_blk) {
-                app->hover_link_idx = hit.link_idx;
-                app->hover_copy_blk = hit.copy_block_idx;
-                InvalidateRect(hwnd, NULL, FALSE);
-                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            if (!app->drawing_stroke && !app->erasing_anno && !app->selecting) {
+                int ty = 0, th_px = 0;
+                int over_sb = (x >= rc.right - sb_w &&
+                               render_doc_scrollbar_metrics(rc.bottom, app->layout.total_height, app->scroll_y, app->dpi, &ty, &th_px)) ? 1 : 0;
+                if (over_sb != app->hover_vscroll) {
+                    RECT sbrc = { rc.right - sb_w, 0, rc.right, rc.bottom };
+                    app->hover_vscroll = over_sb;
+                    invalidate_doc_rect(app, &sbrc);
+                }
+                if (over_sb) {
+                    SetCursor(LoadCursorW(NULL, IDC_ARROW));
+                    return 0;
+                }
             }
-            SetCursor(LoadCursorW(NULL, (hit.link_idx >= 0 || hit.copy_block_idx >= 0) ? IDC_HAND : IDC_IBEAM));
+
+            if (app->drawing_stroke) {
+                int32_t x10 = anno_to_logical10(x - app->layout.content_x, app->dpi, app->zoom_pct);
+                int32_t y10 = anno_to_logical10(y + app->scroll_y, app->dpi, app->zoom_pct);
+                int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                int changed = 0;
+                if (shift) {
+                    changed = anno_stroke_set_straight(&app->anno, x10, y10);
+                } else {
+                    changed = anno_stroke_add_point(&app->anno, x10, y10);
+                }
+                if (changed && app->anno.stroke_count > 0) {
+                    const AnnoStroke* s = &app->anno.strokes[app->anno.stroke_count - 1];
+                    int pad = font_scale_px(&app->fc, s->width_px) / 2 + 8;
+                    RECT cur_rc, dirty_rc;
+                    cur_rc.left   = app->layout.content_x + anno_from_logical10(s->min_x, app->dpi, app->zoom_pct) - pad;
+                    cur_rc.right  = app->layout.content_x + anno_from_logical10(s->max_x, app->dpi, app->zoom_pct) + pad + 1;
+                    cur_rc.top    = anno_from_logical10(s->min_y, app->dpi, app->zoom_pct) - app->scroll_y - pad;
+                    cur_rc.bottom = anno_from_logical10(s->max_y, app->dpi, app->zoom_pct) - app->scroll_y + pad + 1;
+                    if (app->has_active_stroke_rc) {
+                        UnionRect(&dirty_rc, &app->active_stroke_rc, &cur_rc);
+                    } else {
+                        dirty_rc = cur_rc;
+                    }
+                    app->active_stroke_rc = cur_rc;
+                    app->has_active_stroke_rc = 1;
+                    invalidate_doc_rect(app, &dirty_rc);
+                }
+                if (y < 0) scroll_doc_to(app, app->scroll_y - 24);
+                else if (y > rc.bottom) scroll_doc_to(app, app->scroll_y + 24);
+                SetCursor(LoadCursorW(NULL, IDC_CROSS));
+                return 0;
+            }
+
+            if (app->erasing_anno) {
+                int32_t x10 = anno_to_logical10(x - app->layout.content_x, app->dpi, app->zoom_pct);
+                int32_t y10 = anno_to_logical10(y + app->scroll_y, app->dpi, app->zoom_pct);
+                int changed = 0;
+                if (!app->erased_in_drag) anno_push_undo(&app->anno);
+                if (anno_erase_stroke_at(&app->anno, x10, y10, 100)) changed = 1;
+                if (app->anno.hl_count > 0) {
+                    hdc = GetDC(hwnd);
+                    layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
+                    ReleaseDC(hwnd, hdc);
+                    if (hit.valid && anno_remove_highlight_at(&app->anno, hit.flat_pos)) changed = 1;
+                }
+                if (changed) {
+                    app->erased_in_drag = 1;
+                    invalidate_doc_full(app);
+                    InvalidateRect(app->hwnd_main, NULL, FALSE);
+                } else if (!app->erased_in_drag) {
+                    anno_discard_top_undo(&app->anno);
+                }
+                SetCursor(LoadCursorW(NULL, IDC_CROSS));
+                return 0;
+            }
+
+            if (app->anno.active_tool == ANNO_TOOL_EYEDROPPER) {
+                RECT new_rc;
+                if (app->surf_doc.mem_dc && x >= 0 && y >= 0 && x < rc.right - sb_w && y < rc.bottom) {
+                    COLORREF px = GetPixel(app->surf_doc.mem_dc, x, y);
+                    if (px != CLR_INVALID) app->eyedrop_col = px;
+                }
+                app->eyedrop_x = x;
+                app->eyedrop_y = y;
+                app->eyedrop_hover = 1;
+                render_eyedropper_rect(rc.right, rc.bottom, sb_w, &app->fc, x, y, &new_rc);
+                /* Do NOT set doc_dirty! Blit only old+new badge rects directly from retained surf_doc! */
+                if (app->has_last_eyedrop_rc) InvalidateRect(hwnd, &app->last_eyedrop_rc, FALSE);
+                InvalidateRect(hwnd, &new_rc, FALSE);
+                app->last_eyedrop_rc = new_rc;
+                app->has_last_eyedrop_rc = 1;
+                SetCursor(LoadCursorW(NULL, IDC_CROSS));
+                return 0;
+            }
+
+            if (app->anno.active_tool == ANNO_TOOL_PEN ||
+                app->anno.active_tool == ANNO_TOOL_MARKER ||
+                app->anno.active_tool == ANNO_TOOL_ERASER) {
+                SetCursor(LoadCursorW(NULL, IDC_CROSS));
+                return 0;
+            }
+
+            if (app->selecting) {
+                hdc = GetDC(hwnd);
+                layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
+                ReleaseDC(hwnd, hdc);
+                if (hit.valid && hit.flat_pos != app->sel_end) {
+                    app->sel_end = hit.flat_pos;
+                    invalidate_doc_full(app);
+                }
+                if (y < 0) scroll_doc_to(app, app->scroll_y - 24);
+                else if (y > rc.bottom) scroll_doc_to(app, app->scroll_y + 24);
+                return 0;
+            }
+
+            if (app->anno.active_tool == ANNO_TOOL_HIGHLIGHT) {
+                SetCursor(LoadCursorW(NULL, IDC_IBEAM));
+                return 0;
+            }
+
+            /* Zero-GDI O(log B) hover check for links & code [Copy] buttons! */
+            {
+                int32_t h_link = -1, h_copy = -1;
+                layout_hover_test(&app->layout, app->doc, x, y + app->scroll_y, &h_link, &h_copy);
+                if (h_link != app->hover_link_idx || h_copy != app->hover_copy_blk) {
+                    app->hover_link_idx = h_link;
+                    app->hover_copy_blk = h_copy;
+                    invalidate_doc_full(app);
+                    InvalidateRect(app->hwnd_main, NULL, FALSE);
+                }
+                SetCursor(LoadCursorW(NULL, (h_link >= 0 || h_copy >= 0) ? IDC_HAND : IDC_IBEAM));
+            }
             return 0;
         }
 
         case WM_LBUTTONUP: {
             int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+            if (app->dragging_vscroll) {
+                RECT rc, sbrc;
+                GetClientRect(hwnd, &rc);
+                sbrc.left = rc.right - get_doc_scrollbar_w(app); sbrc.top = 0;
+                sbrc.right = rc.right; sbrc.bottom = rc.bottom;
+                app->dragging_vscroll = 0;
+                ReleaseCapture();
+                invalidate_doc_rect(app, &sbrc);
+                return 0;
+            }
+            if (app->drawing_stroke) {
+                int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                app->drawing_stroke = 0;
+                app->has_active_stroke_rc = 0;
+                if (app->anno.auto_align || shift) {
+                    int32_t top10 = 0, base10 = 0, bot10 = 0;
+                    int has_ln = find_nearest_text_line_for_stroke(app, &top10, &base10, &bot10);
+                    anno_stroke_auto_align(&app->anno, has_ln, top10, base10, bot10, shift);
+                }
+                anno_stroke_end(&app->anno);
+                ReleaseCapture();
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                return 0;
+            }
+            if (app->erasing_anno) {
+                app->erasing_anno = 0;
+                ReleaseCapture();
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                return 0;
+            }
             if (app->selecting) {
                 int dx = x - app->down_pt.x;
                 int dy = y - app->down_pt.y;
                 app->selecting = 0;
                 ReleaseCapture();
-                if (app->sel_anchor == app->sel_end && dx * dx + dy * dy <= 25) {
+                if (app->anno.active_tool == ANNO_TOOL_HIGHLIGHT) {
+                    if (app->sel_anchor != app->sel_end) {
+                        anno_push_undo(&app->anno);
+                        anno_add_highlight(&app->anno, app->sel_anchor, app->sel_end, app->anno.hl_color);
+                        InvalidateRect(app->hwnd_main, NULL, FALSE);
+                    }
+                    app->has_selection = 0;
+                    invalidate_doc_full(app);
+                } else if (app->sel_anchor == app->sel_end && dx * dx + dy * dy <= 25) {
                     HDC hdc = GetDC(hwnd);
                     HitResult hit;
                     layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
@@ -1671,7 +2998,7 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     if (hit.link_idx >= 0) {
                         activate_link(app, hit.link_idx);
                     }
-                    InvalidateRect(hwnd, NULL, FALSE);
+                    invalidate_doc_full(app);
                 }
             }
             return 0;
@@ -1683,24 +3010,186 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             HDC hdc = GetDC(hwnd);
             HitResult hit;
             HMENU pop;
+            int has_sel = (app->has_selection && app->sel_anchor != app->sel_end);
+            int32_t code_blk = -1;
+            UINT undo_fl = anno_can_undo(&app->anno) ? 0 : MF_GRAYED;
+            UINT redo_fl = anno_can_redo(&app->anno) ? 0 : MF_GRAYED;
+
             layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
             ReleaseDC(hwnd, hdc);
-            app->ctx_link_idx = hit.link_idx;
+
+            if (app->doc && hit.layout_blk_idx >= 0 && (uint32_t)hit.layout_blk_idx < app->layout.block_count) {
+                uint32_t dbi = app->layout.blocks[hit.layout_blk_idx].doc_block_idx;
+                if (dbi < app->doc->block_count && app->doc->blocks[dbi].type == BLK_CODE) {
+                    code_blk = (int32_t)dbi;
+                }
+            }
+
+            app->ctx_link_idx   = hit.link_idx;
+            app->ctx_code_blk   = code_blk;
+            app->ctx_flat_valid = hit.valid;
+            app->ctx_flat_pos   = hit.flat_pos;
 
             pop = CreatePopupMenu();
-            AppendMenuW(pop, MF_STRING | (app->has_selection && app->sel_anchor != app->sel_end ? 0 : MF_GRAYED),
-                        IDM_EDIT_COPY, i18n_get(STR_EDIT_COPY));
-            if (hit.link_idx >= 0) {
-                AppendMenuW(pop, MF_STRING, IDM_EDIT_COPY_LINK, i18n_get(STR_EDIT_COPY_LINK));
+            app->ctx_entry_count = 0;
+
+            if (has_sel) {
+                HMENU sub_hl = CreatePopupMenu();
+                HMENU sub_fg = CreatePopupMenu();
+                HMENU sub_dc = CreatePopupMenu();
+
+                ctx_add_item(app, pop, IDM_EDIT_COPY, i18n_get(STR_EDIT_COPY), 0);
+                if (hit.link_idx >= 0) {
+                    ctx_add_item(app, pop, IDM_CTX_OPEN_LINK,  i18n_get(STR_CTX_OPEN_LINK), 0);
+                    ctx_add_item(app, pop, IDM_EDIT_COPY_LINK, i18n_get(STR_EDIT_COPY_LINK), 0);
+                }
+                ctx_add_item(app, pop, IDM_CTX_FIND_SEL, i18n_get(STR_CTX_FIND_SEL), 0);
+                ctx_add_sep(app, pop);
+
+                /* 1-click Text Background Swatch Submenu */
+                ctx_add_color(app, sub_hl, IDM_CTX_HL_YELLOW, i18n_get(STR_ANNO_HL_YELLOW), RGB(255, 243, 163), 0);
+                ctx_add_color(app, sub_hl, IDM_CTX_HL_GREEN,  i18n_get(STR_ANNO_HL_GREEN),  RGB(198, 246, 213), 0);
+                ctx_add_color(app, sub_hl, IDM_CTX_HL_BLUE,   i18n_get(STR_ANNO_HL_BLUE),   RGB(190, 227, 248), 0);
+                ctx_add_color(app, sub_hl, IDM_CTX_HL_PINK,   i18n_get(STR_ANNO_HL_PINK),   RGB(254, 215, 226), 0);
+                ctx_add_color(app, sub_hl, IDM_CTX_HL_PURPLE, i18n_get(STR_ANNO_HL_PURPLE), RGB(233, 216, 253), 0);
+                ctx_add_sep(app, sub_hl);
+                ctx_add_item(app, sub_hl, IDM_CTX_HL_CUSTOM_APPLY, i18n_get(STR_CTX_CUSTOM_APPLY), 0);
+                ctx_add_sub(app, pop, sub_hl, i18n_get(STR_ANNO_SUB_HL_COLOR));
+
+                /* 1-click Text Font Color Swatch Submenu */
+                ctx_add_color(app, sub_fg, IDM_CTX_FG_RED,    i18n_get(STR_ANNO_FG_RED),    RGB(201, 42, 42), 0);
+                ctx_add_color(app, sub_fg, IDM_CTX_FG_BLUE,   i18n_get(STR_ANNO_FG_BLUE),   RGB(24, 100, 171), 0);
+                ctx_add_color(app, sub_fg, IDM_CTX_FG_GREEN,  i18n_get(STR_ANNO_FG_GREEN),  RGB(43, 138, 62), 0);
+                ctx_add_color(app, sub_fg, IDM_CTX_FG_ORANGE, i18n_get(STR_ANNO_FG_ORANGE), RGB(217, 72, 15), 0);
+                ctx_add_color(app, sub_fg, IDM_CTX_FG_PURPLE, i18n_get(STR_ANNO_FG_PURPLE), RGB(134, 46, 156), 0);
+                ctx_add_color(app, sub_fg, IDM_CTX_FG_GRAY,   i18n_get(STR_ANNO_FG_GRAY),   RGB(108, 117, 125), 0);
+                ctx_add_sep(app, sub_fg);
+                ctx_add_item(app, sub_fg, IDM_CTX_FG_CUSTOM_APPLY, i18n_get(STR_CTX_CUSTOM_APPLY), 0);
+                ctx_add_sub(app, pop, sub_fg, i18n_get(STR_ANNO_SUB_FG_COLOR));
+
+                /* Text Decoration Submenu */
+                ctx_add_item(app, sub_dc, IDM_ANNO_WAVY_APPLY,      i18n_get(STR_ANNO_WAVY_APPLY), 0);
+                ctx_add_item(app, sub_dc, IDM_ANNO_UNDERLINE_APPLY, i18n_get(STR_ANNO_UNDERLINE_APPLY), 0);
+                ctx_add_item(app, sub_dc, IDM_ANNO_STRIKE_APPLY,    i18n_get(STR_ANNO_STRIKE_APPLY), 0);
+                ctx_add_sep(app, sub_dc);
+                ctx_add_item(app, sub_dc, IDM_ANNO_HL_REMOVE,       i18n_get(STR_ANNO_HL_REMOVE), 0);
+                ctx_add_sub(app, pop, sub_dc, i18n_get(STR_ANNO_SUB_TEXT_DECO));
+
+                ctx_add_sep(app, pop);
+                ctx_add_item(app, pop, IDM_ANNO_UNDO,       i18n_get(STR_ANNO_UNDO), undo_fl);
+                ctx_add_item(app, pop, IDM_ANNO_REDO,       i18n_get(STR_ANNO_REDO), redo_fl);
+                ctx_add_sep(app, pop);
+                ctx_add_item(app, pop, IDM_EDIT_SELECT_ALL, i18n_get(STR_EDIT_SELECT_ALL), 0);
+            } else {
+                HMENU sub_tool = CreatePopupMenu();
+                HMENU sub_br   = CreatePopupMenu();
+                HMENU sub_bg   = CreatePopupMenu();
+                HMENU sub_note = CreatePopupMenu();
+
+                if (hit.link_idx >= 0) {
+                    ctx_add_item(app, pop, IDM_CTX_OPEN_LINK,  i18n_get(STR_CTX_OPEN_LINK), 0);
+                    ctx_add_item(app, pop, IDM_EDIT_COPY_LINK, i18n_get(STR_EDIT_COPY_LINK), 0);
+                    ctx_add_sep(app, pop);
+                }
+                if (code_blk >= 0) {
+                    ctx_add_item(app, pop, IDM_CTX_COPY_CODE, i18n_get(STR_CTX_COPY_CODE), 0);
+                    ctx_add_sep(app, pop);
+                }
+                if (hit.valid && anno_has_highlight_at(&app->anno, hit.flat_pos)) {
+                    ctx_add_item(app, pop, IDM_ANNO_HL_REMOVE_HERE, i18n_get(STR_ANNO_HL_REMOVE_HERE), 0);
+                    ctx_add_sep(app, pop);
+                }
+
+                /* Quick Annotation Tools Submenu */
+                ctx_add_item(app, sub_tool, IDM_ANNO_TOOL_SELECT,     i18n_get(STR_ANNO_TOOL_SELECT),     app->anno.active_tool == ANNO_TOOL_SELECT ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_tool, IDM_ANNO_TOOL_HIGHLIGHT,  i18n_get(STR_ANNO_TOOL_HIGHLIGHT),  app->anno.active_tool == ANNO_TOOL_HIGHLIGHT ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_tool, IDM_ANNO_TOOL_PEN,        i18n_get(STR_ANNO_TOOL_PEN),        app->anno.active_tool == ANNO_TOOL_PEN ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_tool, IDM_ANNO_TOOL_MARKER,     i18n_get(STR_ANNO_TOOL_MARKER),     app->anno.active_tool == ANNO_TOOL_MARKER ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_tool, IDM_ANNO_TOOL_ERASER,     i18n_get(STR_ANNO_TOOL_ERASER),     app->anno.active_tool == ANNO_TOOL_ERASER ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_tool, IDM_ANNO_TOOL_EYEDROPPER, i18n_get(STR_ANNO_TOOL_EYEDROP),    app->anno.active_tool == ANNO_TOOL_EYEDROPPER ? MF_CHECKED : 0);
+                ctx_add_sep(app, sub_tool);
+                ctx_add_item(app, sub_tool, IDM_ANNO_AUTO_ALIGN,      i18n_get(STR_ANNO_AUTO_ALIGN),      app->anno.auto_align ? MF_CHECKED : 0);
+                ctx_add_sub(app, pop, sub_tool, i18n_get(STR_CTX_SUB_TOOLS));
+
+                /* Brush Color & Thickness Submenu */
+                ctx_add_color(app, sub_br, IDM_ANNO_PEN_RED,    i18n_get(STR_ANNO_PEN_RED),    RGB(224, 49, 49),   app->anno.pen_color == RGB(224, 49, 49) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_br, IDM_ANNO_PEN_ORANGE, i18n_get(STR_ANNO_PEN_ORANGE), RGB(247, 103, 7),   app->anno.pen_color == RGB(247, 103, 7) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_br, IDM_ANNO_PEN_YELLOW, i18n_get(STR_ANNO_PEN_YELLOW), RGB(250, 176, 5),   app->anno.pen_color == RGB(250, 176, 5) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_br, IDM_ANNO_PEN_GREEN,  i18n_get(STR_ANNO_PEN_GREEN),  RGB(47, 158, 68),   app->anno.pen_color == RGB(47, 158, 68) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_br, IDM_ANNO_PEN_BLUE,   i18n_get(STR_ANNO_PEN_BLUE),   RGB(25, 113, 194),  app->anno.pen_color == RGB(25, 113, 194) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_br, IDM_ANNO_PEN_PURPLE, i18n_get(STR_ANNO_PEN_PURPLE), RGB(156, 54, 181),  app->anno.pen_color == RGB(156, 54, 181) ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_br, IDM_ANNO_PEN_CUSTOM,  i18n_get(STR_ANNO_COLOR_CUSTOM), 0);
+                ctx_add_sep(app, sub_br);
+                ctx_add_item(app, sub_br, IDM_ANNO_WIDTH_THIN,   i18n_get(STR_ANNO_WIDTH_THIN),   app->anno.pen_width <= 2 ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_br, IDM_ANNO_WIDTH_MED,    i18n_get(STR_ANNO_WIDTH_MED),    (app->anno.pen_width > 2 && app->anno.pen_width <= 5) ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_br, IDM_ANNO_WIDTH_THICK,  i18n_get(STR_ANNO_WIDTH_THICK),  (app->anno.pen_width > 5 && app->anno.pen_width <= 10) ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_br, IDM_ANNO_WIDTH_MARKER, i18n_get(STR_ANNO_WIDTH_MARKER), app->anno.pen_width > 10 ? MF_CHECKED : 0);
+                ctx_add_sub(app, pop, sub_br, i18n_get(STR_CTX_SUB_BRUSH));
+
+                /* Reading Background Image, Crop Modes, Auto-Process & Themes Submenu */
+                {
+                    HMENU sub_fit  = CreatePopupMenu();
+                    HMENU sub_proc = CreatePopupMenu();
+                    ctx_add_item(app, sub_fit, IDM_ANNO_BGFIT_COVER,   i18n_get(STR_ANNO_BGFIT_COVER),   app->anno.bg_img_fit == ANNO_BGFIT_COVER ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_fit, IDM_ANNO_BGFIT_CONTAIN, i18n_get(STR_ANNO_BGFIT_CONTAIN), app->anno.bg_img_fit == ANNO_BGFIT_CONTAIN ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_fit, IDM_ANNO_BGFIT_STRETCH, i18n_get(STR_ANNO_BGFIT_STRETCH), app->anno.bg_img_fit == ANNO_BGFIT_STRETCH ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_fit, IDM_ANNO_BGFIT_TILE,    i18n_get(STR_ANNO_BGFIT_TILE),    app->anno.bg_img_fit == ANNO_BGFIT_TILE ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_fit, IDM_ANNO_BGFIT_CENTER,  i18n_get(STR_ANNO_BGFIT_CENTER),  app->anno.bg_img_fit == ANNO_BGFIT_CENTER ? MF_CHECKED : 0);
+
+                    ctx_add_item(app, sub_proc, IDM_ANNO_BG_AUTO_PROC, i18n_get(STR_ANNO_BG_AUTO_PROC), app->anno.bg_img_auto ? MF_CHECKED : 0);
+                    ctx_add_sep(app, sub_proc);
+                    ctx_add_item(app, sub_proc, IDM_ANNO_BG_OP_20,     i18n_get(STR_ANNO_BG_OP_20),  app->anno.bg_img_opacity == 20 ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_proc, IDM_ANNO_BG_OP_35,     i18n_get(STR_ANNO_BG_OP_35),  app->anno.bg_img_opacity == 35 ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_proc, IDM_ANNO_BG_OP_55,     i18n_get(STR_ANNO_BG_OP_55),  app->anno.bg_img_opacity == 55 ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_proc, IDM_ANNO_BG_OP_80,     i18n_get(STR_ANNO_BG_OP_80),  app->anno.bg_img_opacity == 80 ? MF_CHECKED : 0);
+                    ctx_add_item(app, sub_proc, IDM_ANNO_BG_OP_100,    i18n_get(STR_ANNO_BG_OP_100), app->anno.bg_img_opacity == 100 ? MF_CHECKED : 0);
+
+                    ctx_add_item(app, sub_bg, IDM_ANNO_BG_IMG_PICK,  i18n_get(STR_ANNO_BG_IMG_PICK), 0);
+                    ctx_add_item(app, sub_bg, IDM_ANNO_BG_IMG_CLEAR, i18n_get(STR_ANNO_BG_IMG_CLEAR), app->anno.has_bg_img ? 0 : MF_GRAYED);
+                    ctx_add_sub(app, sub_bg, sub_fit,  i18n_get(STR_ANNO_SUB_BG_FIT));
+                    ctx_add_sub(app, sub_bg, sub_proc, i18n_get(STR_ANNO_SUB_BG_PROC));
+                    ctx_add_sep(app, sub_bg);
+                }
+                ctx_add_item(app, sub_bg, IDM_ANNO_BG_CUSTOM, i18n_get(STR_ANNO_BG_CUSTOM), 0);
+                ctx_add_item(app, sub_bg, IDM_ANNO_FG_CUSTOM, i18n_get(STR_ANNO_FG_CUSTOM), 0);
+                ctx_add_sep(app, sub_bg);
+                ctx_add_color(app, sub_bg, IDM_ANNO_BG_GREEN, i18n_get(STR_ANNO_BG_GREEN), RGB(199, 237, 204), (app->anno.has_custom_bg && app->anno.custom_bg == RGB(199, 237, 204)) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_bg, IDM_ANNO_BG_CREAM, i18n_get(STR_ANNO_BG_CREAM), RGB(251, 240, 217), (app->anno.has_custom_bg && app->anno.custom_bg == RGB(251, 240, 217)) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_bg, IDM_ANNO_BG_GRAY,  i18n_get(STR_ANNO_BG_GRAY),  RGB(236, 239, 241), (app->anno.has_custom_bg && app->anno.custom_bg == RGB(236, 239, 241)) ? MF_CHECKED : 0);
+                ctx_add_color(app, sub_bg, IDM_ANNO_BG_NAVY,  i18n_get(STR_ANNO_BG_NAVY),  RGB(22, 32, 42),    (app->anno.has_custom_bg && app->anno.custom_bg == RGB(22, 32, 42)) ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_bg, IDM_ANNO_BG_RESET,  i18n_get(STR_ANNO_BG_RESET), 0);
+                ctx_add_sep(app, sub_bg);
+                ctx_add_item(app, sub_bg, IDM_VIEW_THEME_LIGHT, i18n_get(STR_VIEW_THEME_LIGHT), app->theme_id == THEME_LIGHT ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_bg, IDM_VIEW_THEME_DARK,  i18n_get(STR_VIEW_THEME_DARK),  app->theme_id == THEME_DARK ? MF_CHECKED : 0);
+                ctx_add_item(app, sub_bg, IDM_VIEW_THEME_SEPIA, i18n_get(STR_VIEW_THEME_SEPIA), app->theme_id == THEME_SEPIA ? MF_CHECKED : 0);
+                ctx_add_sub(app, pop, sub_bg, i18n_get(STR_ANNO_SUB_READ_BG));
+
+                /* 1-click Eyedropper */
+                ctx_add_item(app, pop, IDM_ANNO_TOOL_EYEDROPPER, i18n_get(STR_ANNO_TOOL_EYEDROP),
+                             app->anno.active_tool == ANNO_TOOL_EYEDROPPER ? MF_CHECKED : 0);
+                ctx_add_sep(app, pop);
+
+                /* Undo / Redo + .mdnote File Submenu */
+                ctx_add_item(app, pop, IDM_ANNO_UNDO, i18n_get(STR_ANNO_UNDO), undo_fl);
+                ctx_add_item(app, pop, IDM_ANNO_REDO, i18n_get(STR_ANNO_REDO), redo_fl);
+
+                ctx_add_item(app, sub_note, IDM_ANNO_SAVE_NOTE,     i18n_get(STR_ANNO_SAVE_NOTE), 0);
+                ctx_add_item(app, sub_note, IDM_ANNO_IMPORT_NOTE,   i18n_get(STR_ANNO_IMPORT_NOTE), 0);
+                ctx_add_sep(app, sub_note);
+                ctx_add_item(app, sub_note, IDM_ANNO_CLEAR_STROKES, i18n_get(STR_ANNO_CLEAR_STROKES), 0);
+                ctx_add_item(app, sub_note, IDM_ANNO_CLEAR_HL,      i18n_get(STR_ANNO_CLEAR_HL), 0);
+                ctx_add_item(app, sub_note, IDM_ANNO_CLEAR_ALL,     i18n_get(STR_ANNO_CLEAR_ALL), 0);
+                ctx_add_sub(app, pop, sub_note, i18n_get(STR_CTX_SUB_NOTE_FILE));
+
+                ctx_add_sep(app, pop);
+                ctx_add_item(app, pop, IDM_EDIT_SELECT_ALL, i18n_get(STR_EDIT_SELECT_ALL), 0);
+                ctx_add_item(app, pop, IDM_EDIT_FIND,       i18n_get(STR_EDIT_FIND), 0);
+                ctx_add_item(app, pop, IDM_EDIT_MODE_SPLIT, i18n_get(STR_EDIT_MODE_SPLIT),
+                             app->is_demo ? MF_GRAYED : (app->edit_mode == MODE_SPLIT ? MF_CHECKED : 0));
+                ctx_add_item(app, pop, IDM_VIEW_SIDEBAR,    i18n_get(STR_VIEW_SIDEBAR), app->show_sidebar ? MF_CHECKED : 0);
             }
-            AppendMenuW(pop, MF_STRING, IDM_EDIT_SELECT_ALL, i18n_get(STR_EDIT_SELECT_ALL));
-            AppendMenuW(pop, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(pop, MF_STRING, IDM_EDIT_MODE_SPLIT, i18n_get(STR_EDIT_MODE_SPLIT));
-            AppendMenuW(pop, MF_STRING, IDM_EDIT_FIND,       i18n_get(STR_EDIT_FIND));
-            AppendMenuW(pop, MF_STRING, IDM_VIEW_SIDEBAR,    i18n_get(STR_VIEW_SIDEBAR));
-            AppendMenuW(pop, MF_STRING, IDM_VIEW_THEME_CYCLE,i18n_get(STR_VIEW_THEME_CYCLE));
-            AppendMenuW(pop, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(pop, MF_STRING, IDM_FILE_RELOAD,     i18n_get(STR_FILE_RELOAD));
+
+            apply_ctx_menu_bg(app, pop);
             ClientToScreen(hwnd, &pt);
             TrackPopupMenu(pop, TPM_RIGHTBUTTON, pt.x, pt.y, 0, app->hwnd_main, NULL);
             DestroyMenu(pop);
@@ -1776,7 +3265,7 @@ static LRESULT CALLBACK about_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 hwnd, (HMENU)IDC_ABOUT_TEXT, app->hinst, NULL);
             st->hwnd_ok = CreateWindowExW(
                 0, L"BUTTON", L"OK",
-                WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                 w - pad - btn_w, h - pad - btn_h, btn_w, btn_h,
                 hwnd, (HMENU)IDC_ABOUT_OK, app->hinst, NULL);
 
@@ -1784,7 +3273,16 @@ static LRESULT CALLBACK about_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             SendMessageW(st->hwnd_edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(10, 10));
             SendMessageW(st->hwnd_ok, WM_SETFONT, (WPARAM)st->hf_sub, FALSE);
             xp_set_dark_titlebar(hwnd, th->is_dark);
+            xp_set_control_dark_theme(st->hwnd_edit, th->is_dark);
             return 0;
+        }
+        case WM_DRAWITEM: {
+            DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lp;
+            if (dis && dis->CtlType == ODT_BUTTON) {
+                draw_themed_button(st->app, dis, theme_get(st->app->theme_id)->bg);
+                return TRUE;
+            }
+            break;
         }
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -1818,9 +3316,9 @@ static LRESULT CALLBACK about_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             SetTextColor(hdc, th->fg_muted);
             {
 #ifdef _WIN64
-                const WCHAR* sub = L"Version 2.0.0  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.1.0  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
 #else
-                const WCHAR* sub = L"Version 2.0.0  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.1.0  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
 #endif
                 ExtTextOutW(hdc, pad + ico_sz + MulDiv(12, app->dpi, 96), MulDiv(36, app->dpi, 96),
                             0, NULL, sub, (UINT)xp_wcslen(sub), NULL);
@@ -1940,6 +3438,7 @@ static void handle_command(AppState* app, int id) {
             app->auto_reload = !app->auto_reload;
             update_menu_checks(app);
             InvalidateRect(app->hwnd_main, NULL, FALSE);
+            save_app_config(app);
             break;
         case IDM_FILE_DEMO: load_demo(app, 1); break;
         case IDM_FILE_EXIT: PostMessageW(app->hwnd_main, WM_CLOSE, 0, 0); break;
@@ -1947,9 +3446,12 @@ static void handle_command(AppState* app, int id) {
         case IDM_EDIT_MODE_READ:  set_edit_mode(app, MODE_READ); break;
         case IDM_EDIT_MODE_SPLIT: set_edit_mode(app, MODE_SPLIT); break;
         case IDM_EDIT_MODE_WRITE: set_edit_mode(app, MODE_EDIT); break;
-        case IDM_EDIT_UNDO:  if (ed_focused) SendMessageW(app->hwnd_editor, WM_UNDO, 0, 0); break;
-        case IDM_EDIT_CUT:   if (ed_focused) SendMessageW(app->hwnd_editor, WM_CUT, 0, 0); break;
-        case IDM_EDIT_PASTE: if (ed_focused) SendMessageW(app->hwnd_editor, WM_PASTE, 0, 0); break;
+        case IDM_EDIT_UNDO:
+            if (ed_focused && !app->is_demo) SendMessageW(app->hwnd_editor, WM_UNDO, 0, 0);
+            else handle_command(app, IDM_ANNO_UNDO);
+            break;
+        case IDM_EDIT_CUT:   if (ed_focused && !app->is_demo) SendMessageW(app->hwnd_editor, WM_CUT, 0, 0); break;
+        case IDM_EDIT_PASTE: if (ed_focused && !app->is_demo) SendMessageW(app->hwnd_editor, WM_PASTE, 0, 0); break;
         case IDM_EDIT_COPY:
             if (ed_focused) {
                 SendMessageW(app->hwnd_editor, WM_COPY, 0, 0);
@@ -1975,7 +3477,7 @@ static void handle_command(AppState* app, int id) {
                 app->has_selection = 1;
                 app->sel_anchor = 0;
                 app->sel_end = (uint32_t)app->layout.flat_text.len;
-                InvalidateRect(app->hwnd_doc, NULL, FALSE);
+                invalidate_doc_full(app);
             }
             break;
         case IDM_EDIT_FIND:      open_find_bar(app); break;
@@ -1987,6 +3489,7 @@ static void handle_command(AppState* app, int id) {
             app->hover_side_btn = 0;
             update_menu_checks(app);
             arrange_children(app);
+            save_app_config(app);
             break;
         case IDM_VIEW_FOLD_ALL:
             if (app->doc && app->doc->toc_count > 0) {
@@ -2012,8 +3515,8 @@ static void handle_command(AppState* app, int id) {
         case IDM_VIEW_THEME_CYCLE: apply_theme(app, (ThemeId)((app->theme_id + 1) % THEME_COUNT)); break;
         case IDM_VIEW_WIDE:
             app->wide_mode = !app->wide_mode;
-            update_menu_checks(app);
-            relayout_document(app);
+            relayout_document(app, 1);
+            save_app_config(app);
             break;
         case IDM_VIEW_SOURCE:
             app->source_mode = !app->source_mode;
@@ -2021,18 +3524,19 @@ static void handle_command(AppState* app, int id) {
             break;
         case IDM_VIEW_FONT_BUILTIN_MATH:
             font_cache_set_builtin_math(&app->fc, 1);
-            update_menu_checks(app);
-            relayout_document(app);
+            relayout_document(app, 1);
+            save_app_config(app);
             break;
         case IDM_VIEW_FONT_SYSTEM_MATH:
             font_cache_set_builtin_math(&app->fc, 0);
-            update_menu_checks(app);
-            relayout_document(app);
+            relayout_document(app, 1);
+            save_app_config(app);
             break;
         case IDM_VIEW_FONT_RELOAD_DIR:
             fonts_reload_custom_dir(app->hinst);
             font_cache_reset(&app->fc, app->dpi, app->zoom_pct);
-            relayout_document(app);
+            math_cache_clear();
+            relayout_document(app, 1);
             MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_FONTS_LOADED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
             break;
         case IDM_VIEW_ZOOM_IN:    set_zoom(app, app->zoom_pct + 10); break;
@@ -2044,14 +3548,16 @@ static void handle_command(AppState* app, int id) {
         case IDM_NAV_TOP:     scroll_doc_to(app, 0); break;
         case IDM_NAV_BOTTOM:  scroll_doc_to(app, app->layout.total_height); break;
 
-        case IDM_LANG_ZH_CN: i18n_set_lang(LANG_ZH_CN); refresh_localized_ui(app); break;
-        case IDM_LANG_ZH_TW: i18n_set_lang(LANG_ZH_TW); refresh_localized_ui(app); break;
-        case IDM_LANG_EN_US: i18n_set_lang(LANG_EN_US); refresh_localized_ui(app); break;
-        case IDM_LANG_JA_JP: i18n_set_lang(LANG_JA_JP); refresh_localized_ui(app); break;
+        case IDM_LANG_ZH_CN: app->custom_lang_path[0] = 0; i18n_set_lang(LANG_ZH_CN); refresh_localized_ui(app); save_app_config(app); break;
+        case IDM_LANG_ZH_TW: app->custom_lang_path[0] = 0; i18n_set_lang(LANG_ZH_TW); refresh_localized_ui(app); save_app_config(app); break;
+        case IDM_LANG_EN_US: app->custom_lang_path[0] = 0; i18n_set_lang(LANG_EN_US); refresh_localized_ui(app); save_app_config(app); break;
+        case IDM_LANG_JA_JP: app->custom_lang_path[0] = 0; i18n_set_lang(LANG_JA_JP); refresh_localized_ui(app); save_app_config(app); break;
         case IDM_LANG_CYCLE: {
             LangId next = (LangId)(((int)i18n_get_lang() + 1) % LANG_BUILTIN_COUNT);
+            app->custom_lang_path[0] = 0;
             i18n_set_lang(next);
             refresh_localized_ui(app);
+            save_app_config(app);
             break;
         }
         case IDM_LANG_LOAD_PACK:  load_lang_pack_dialog(app); break;
@@ -2061,18 +3567,428 @@ static void handle_command(AppState* app, int id) {
             show_about_window(app);
             break;
 
-        case IDM_BAR_OPEN:  open_file_dialog(app); break;
-        case IDM_BAR_SAVE:  save_current_file(app, 0); break;
-        case IDM_BAR_READ:  set_edit_mode(app, MODE_READ); break;
-        case IDM_BAR_SPLIT: set_edit_mode(app, MODE_SPLIT); break;
-        case IDM_BAR_EDIT:  set_edit_mode(app, MODE_EDIT); break;
-        case IDM_BAR_THEME: apply_theme(app, (ThemeId)((app->theme_id + 1) % THEME_COUNT)); break;
-        case IDM_BAR_FIND:  open_find_bar(app); break;
+        /* Reading Annotations (ephemeral unless explicitly saved to .mdnote) */
+        case IDM_ANNO_TOOL_SELECT:
+        case IDM_ANNO_TOOL_HIGHLIGHT:
+        case IDM_ANNO_TOOL_PEN:
+        case IDM_ANNO_TOOL_MARKER:
+        case IDM_ANNO_TOOL_ERASER:
+        case IDM_ANNO_TOOL_EYEDROPPER: {
+            app->anno.active_tool = (AnnoTool)(id - IDM_ANNO_TOOL_SELECT);
+            app->eyedrop_hover = 0;
+            if (app->has_last_eyedrop_rc && app->hwnd_doc) {
+                InvalidateRect(app->hwnd_doc, &app->last_eyedrop_rc, FALSE);
+                app->has_last_eyedrop_rc = 0;
+            }
+            if (app->anno.active_tool != ANNO_TOOL_SELECT && app->edit_mode == MODE_EDIT) {
+                set_edit_mode(app, MODE_SPLIT);
+            }
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            break;
+        }
+        case IDM_ANNO_AUTO_ALIGN:
+            app->anno.auto_align = !app->anno.auto_align;
+            save_app_config(app);
+            break;
+        case IDM_ANNO_HL_APPLY:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                anno_push_undo(&app->anno);
+                anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.hl_color, ANNO_STYLE_BG);
+                app->has_selection = 0;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_FG_APPLY:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                anno_push_undo(&app->anno);
+                anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_FG);
+                app->has_selection = 0;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_UNDERLINE_APPLY:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                anno_push_undo(&app->anno);
+                anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_UNDERLINE);
+                app->has_selection = 0;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_WAVY_APPLY:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                anno_push_undo(&app->anno);
+                anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_WAVY);
+                app->has_selection = 0;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_STRIKE_APPLY:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                anno_push_undo(&app->anno);
+                anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_STRIKE);
+                app->has_selection = 0;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_HL_REMOVE:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                anno_push_undo(&app->anno);
+                if (anno_remove_highlights_in_range(&app->anno, app->sel_anchor, app->sel_end)) {
+                    invalidate_doc_full(app);
+                    InvalidateRect(app->hwnd_main, NULL, FALSE);
+                } else {
+                    anno_discard_top_undo(&app->anno);
+                }
+            }
+            break;
+        case IDM_ANNO_HL_REMOVE_HERE:
+            if (app->ctx_flat_valid) {
+                anno_push_undo(&app->anno);
+                if (anno_remove_highlight_at(&app->anno, app->ctx_flat_pos)) {
+                    invalidate_doc_full(app);
+                    InvalidateRect(app->hwnd_main, NULL, FALSE);
+                } else {
+                    anno_discard_top_undo(&app->anno);
+                }
+            }
+            break;
+        case IDM_ANNO_HL_YELLOW: app->anno.hl_color = RGB(255, 243, 163); save_app_config(app); break;
+        case IDM_ANNO_HL_GREEN:  app->anno.hl_color = RGB(198, 246, 213); save_app_config(app); break;
+        case IDM_ANNO_HL_BLUE:   app->anno.hl_color = RGB(190, 227, 248); save_app_config(app); break;
+        case IDM_ANNO_HL_PINK:   app->anno.hl_color = RGB(254, 215, 226); save_app_config(app); break;
+        case IDM_ANNO_HL_PURPLE: app->anno.hl_color = RGB(233, 216, 253); save_app_config(app); break;
+        case IDM_ANNO_HL_CUSTOM: {
+            COLORREF c;
+            if (pick_color_dialog(app, app->anno.hl_color, &c)) {
+                app->anno.hl_color = c;
+                save_app_config(app);
+            }
+            break;
+        }
+
+        case IDM_ANNO_FG_RED:    app->anno.fg_color = RGB(201, 42, 42);   save_app_config(app); break;
+        case IDM_ANNO_FG_BLUE:   app->anno.fg_color = RGB(24, 100, 171);  save_app_config(app); break;
+        case IDM_ANNO_FG_GREEN:  app->anno.fg_color = RGB(43, 138, 62);   save_app_config(app); break;
+        case IDM_ANNO_FG_ORANGE: app->anno.fg_color = RGB(217, 72, 15);   save_app_config(app); break;
+        case IDM_ANNO_FG_PURPLE: app->anno.fg_color = RGB(134, 46, 156);  save_app_config(app); break;
+        case IDM_ANNO_FG_GRAY:   app->anno.fg_color = RGB(108, 117, 125); save_app_config(app); break;
+        case IDM_ANNO_FG_CUSTOM_TEXT: {
+            COLORREF c;
+            if (pick_color_dialog(app, app->anno.fg_color, &c)) {
+                app->anno.fg_color = c;
+                save_app_config(app);
+            }
+            break;
+        }
+
+        case IDM_ANNO_PEN_RED:    app->anno.pen_color = RGB(224, 49, 49);   save_app_config(app); break;
+        case IDM_ANNO_PEN_ORANGE: app->anno.pen_color = RGB(247, 103, 7);   save_app_config(app); break;
+        case IDM_ANNO_PEN_YELLOW: app->anno.pen_color = RGB(250, 176, 5);   save_app_config(app); break;
+        case IDM_ANNO_PEN_GREEN:  app->anno.pen_color = RGB(47, 158, 68);   save_app_config(app); break;
+        case IDM_ANNO_PEN_BLUE:   app->anno.pen_color = RGB(25, 113, 194);  save_app_config(app); break;
+        case IDM_ANNO_PEN_PURPLE: app->anno.pen_color = RGB(156, 54, 181);  save_app_config(app); break;
+        case IDM_ANNO_PEN_CUSTOM: {
+            COLORREF c;
+            if (pick_color_dialog(app, app->anno.pen_color, &c)) {
+                app->anno.pen_color = c;
+                save_app_config(app);
+            }
+            break;
+        }
+
+        case IDM_ANNO_WIDTH_THIN:   app->anno.pen_width = 2;  save_app_config(app); break;
+        case IDM_ANNO_WIDTH_MED:    app->anno.pen_width = 4;  save_app_config(app); break;
+        case IDM_ANNO_WIDTH_THICK:  app->anno.pen_width = 7;  save_app_config(app); break;
+        case IDM_ANNO_WIDTH_MARKER: app->anno.pen_width = 16; save_app_config(app); break;
+
+        case IDM_ANNO_BG_CUSTOM: {
+            COLORREF c;
+            Theme cur;
+            get_doc_theme(app, &cur);
+            if (pick_color_dialog(app, cur.bg, &c)) {
+                anno_push_undo(&app->anno);
+                app->anno.has_custom_bg = 1;
+                app->anno.custom_bg = c;
+                app->anno.dirty = 1;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                save_app_config(app);
+            }
+            break;
+        }
+        case IDM_ANNO_FG_CUSTOM: {
+            COLORREF c;
+            Theme cur;
+            get_doc_theme(app, &cur);
+            if (pick_color_dialog(app, cur.fg, &c)) {
+                anno_push_undo(&app->anno);
+                app->anno.has_custom_fg = 1;
+                app->anno.custom_fg = c;
+                app->anno.dirty = 1;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                save_app_config(app);
+            }
+            break;
+        }
+        case IDM_ANNO_BG_GREEN:
+        case IDM_ANNO_BG_CREAM:
+        case IDM_ANNO_BG_GRAY:
+        case IDM_ANNO_BG_NAVY: {
+            COLORREF presets[4] = {
+                RGB(199, 237, 204), /* Eye-care green */
+                RGB(251, 240, 217), /* Warm parchment */
+                RGB(236, 239, 241), /* Soft gray */
+                RGB(22, 32, 42)     /* Deep navy */
+            };
+            anno_push_undo(&app->anno);
+            app->anno.has_custom_bg = 1;
+            app->anno.custom_bg = presets[id - IDM_ANNO_BG_GREEN];
+            app->anno.has_custom_fg = 0;
+            app->anno.dirty = 1;
+            invalidate_doc_full(app);
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            save_app_config(app);
+            break;
+        }
+        case IDM_ANNO_BG_RESET:
+            if (app->anno.has_custom_bg || app->anno.has_custom_fg || app->anno.has_bg_img) {
+                anno_push_undo(&app->anno);
+                app->anno.has_custom_bg  = 0;
+                app->anno.has_custom_fg  = 0;
+                app->anno.has_bg_img     = 0;
+                app->anno.bg_img_path[0] = 0;
+                app->anno.dirty = 1;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                save_app_config(app);
+            }
+            break;
+        case IDM_ANNO_BG_IMG_PICK:
+            choose_bg_image_dialog(app);
+            break;
+        case IDM_ANNO_BG_IMG_CLEAR:
+            if (app->anno.has_bg_img) {
+                anno_push_undo(&app->anno);
+                app->anno.has_bg_img = 0;
+                app->anno.bg_img_path[0] = 0;
+                app->anno.dirty = 1;
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                save_app_config(app);
+            }
+            break;
+        case IDM_ANNO_BGFIT_COVER:
+        case IDM_ANNO_BGFIT_CONTAIN:
+        case IDM_ANNO_BGFIT_STRETCH:
+        case IDM_ANNO_BGFIT_TILE:
+        case IDM_ANNO_BGFIT_CENTER: {
+            AnnoBgFit nf = (AnnoBgFit)(id - IDM_ANNO_BGFIT_COVER);
+            if (app->anno.bg_img_fit != nf) {
+                anno_push_undo(&app->anno);
+                app->anno.bg_img_fit = nf;
+                app->anno.dirty = 1;
+                invalidate_doc_full(app);
+                save_app_config(app);
+            }
+            break;
+        }
+        case IDM_ANNO_BG_AUTO_PROC:
+            anno_push_undo(&app->anno);
+            app->anno.bg_img_auto = !app->anno.bg_img_auto;
+            app->anno.dirty = 1;
+            invalidate_doc_full(app);
+            save_app_config(app);
+            break;
+        case IDM_ANNO_BG_OP_20:
+        case IDM_ANNO_BG_OP_35:
+        case IDM_ANNO_BG_OP_55:
+        case IDM_ANNO_BG_OP_80:
+        case IDM_ANNO_BG_OP_100: {
+            static const int OPS[5] = { 20, 35, 55, 80, 100 };
+            int nop = OPS[id - IDM_ANNO_BG_OP_20];
+            if (app->anno.bg_img_opacity != nop) {
+                anno_push_undo(&app->anno);
+                app->anno.bg_img_opacity = nop;
+                app->anno.dirty = 1;
+                invalidate_doc_full(app);
+                save_app_config(app);
+            }
+            break;
+        }
+
+        case IDM_ANNO_UNDO:
+            if (anno_undo(&app->anno)) {
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                save_app_config(app);
+            }
+            break;
+        case IDM_ANNO_REDO:
+            if (anno_redo(&app->anno)) {
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                save_app_config(app);
+            }
+            break;
+        case IDM_ANNO_CLEAR_STROKES:
+            if (app->anno.stroke_count > 0) {
+                anno_push_undo(&app->anno);
+                anno_clear_strokes(&app->anno);
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_CLEAR_HL:
+            if (app->anno.hl_count > 0) {
+                anno_push_undo(&app->anno);
+                anno_clear_highlights(&app->anno);
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_CLEAR_ALL:
+            if (app->anno.hl_count > 0 || app->anno.stroke_count > 0) {
+                anno_push_undo(&app->anno);
+                anno_clear_all(&app->anno);
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+            }
+            break;
+        case IDM_ANNO_SAVE_NOTE:   save_mdnote_dialog(app); break;
+        case IDM_ANNO_IMPORT_NOTE: import_mdnote_dialog(app); break;
+
+        /* Context-menu enhanced actions & 1-click color direct apply */
+        case IDM_CTX_FIND_SEL:
+            if (app->has_selection && app->sel_anchor != app->sel_end) {
+                size_t slen = 0;
+                WCHAR* sel = layout_copy_selection(&app->layout, app->sel_anchor, app->sel_end, &slen);
+                if (sel) {
+                    size_t i;
+                    /* Take first line up to 120 chars for Find bar */
+                    for (i = 0; i < slen && i < 120; i++) {
+                        if (sel[i] == L'\r' || sel[i] == L'\n') { sel[i] = 0; break; }
+                    }
+                    if (slen > 120) sel[120] = 0;
+                    if (sel[0]) {
+                        xp_wcscpy_s(app->find_query, 256, sel);
+                        open_find_bar(app);
+                        SetWindowTextW(app->hwnd_find_edit, app->find_query);
+                        run_find_query(app, 1);
+                    }
+                    xp_free(sel);
+                }
+            }
+            break;
+        case IDM_CTX_OPEN_LINK:
+            if (app->ctx_link_idx >= 0) activate_link(app, app->ctx_link_idx);
+            break;
+        case IDM_CTX_COPY_CODE:
+            if (app->doc && app->ctx_code_blk >= 0 && (uint32_t)app->ctx_code_blk < app->doc->block_count) {
+                size_t clen = 0;
+                WCHAR* code = layout_copy_code_block(app->doc, (uint32_t)app->ctx_code_blk, &clen);
+                if (code) {
+                    copy_wstr_to_clipboard(app->hwnd_main, code, clen);
+                    xp_free(code);
+                    app->copied_blk = app->ctx_code_blk;
+                    SetTimer(app->hwnd_main, TIMER_COPIED, 1400, NULL);
+                    invalidate_doc_full(app);
+                }
+            }
+            break;
+        case IDM_CTX_HL_YELLOW:
+        case IDM_CTX_HL_GREEN:
+        case IDM_CTX_HL_BLUE:
+        case IDM_CTX_HL_PINK:
+        case IDM_CTX_HL_PURPLE: {
+            COLORREF cols[5] = {
+                RGB(255, 243, 163), RGB(198, 246, 213), RGB(190, 227, 248),
+                RGB(254, 215, 226), RGB(233, 216, 253)
+            };
+            app->anno.hl_color = cols[id - IDM_CTX_HL_YELLOW];
+            handle_command(app, IDM_ANNO_HL_APPLY);
+            break;
+        }
+        case IDM_CTX_HL_CUSTOM_APPLY: {
+            COLORREF c;
+            if (pick_color_dialog(app, app->anno.hl_color, &c)) {
+                app->anno.hl_color = c;
+                handle_command(app, IDM_ANNO_HL_APPLY);
+            }
+            break;
+        }
+        case IDM_CTX_FG_RED:
+        case IDM_CTX_FG_BLUE:
+        case IDM_CTX_FG_GREEN:
+        case IDM_CTX_FG_ORANGE:
+        case IDM_CTX_FG_PURPLE:
+        case IDM_CTX_FG_GRAY: {
+            COLORREF cols[6] = {
+                RGB(201, 42, 42), RGB(24, 100, 171), RGB(43, 138, 62),
+                RGB(217, 72, 15), RGB(134, 46, 156), RGB(108, 117, 125)
+            };
+            app->anno.fg_color = cols[id - IDM_CTX_FG_RED];
+            handle_command(app, IDM_ANNO_FG_APPLY);
+            break;
+        }
+        case IDM_CTX_FG_CUSTOM_APPLY: {
+            COLORREF c;
+            if (pick_color_dialog(app, app->anno.fg_color, &c)) {
+                app->anno.fg_color = c;
+                handle_command(app, IDM_ANNO_FG_APPLY);
+            }
+            break;
+        }
+
+        /* Eyedropper picked-color assignment */
+        case IDM_EYEDROP_SET_PEN:
+            app->anno.pen_color = app->picked_col;
+            app->anno.active_tool = ANNO_TOOL_PEN;
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            save_app_config(app);
+            break;
+        case IDM_EYEDROP_SET_HL:
+            app->anno.hl_color = app->picked_col;
+            app->anno.active_tool = ANNO_TOOL_HIGHLIGHT;
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            save_app_config(app);
+            break;
+        case IDM_EYEDROP_SET_FG:
+            app->anno.fg_color = app->picked_col;
+            app->anno.active_tool = ANNO_TOOL_SELECT;
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            save_app_config(app);
+            break;
+        case IDM_EYEDROP_SET_BG:
+            anno_push_undo(&app->anno);
+            app->anno.has_custom_bg = 1;
+            app->anno.custom_bg = app->picked_col;
+            app->anno.dirty = 1;
+            app->anno.active_tool = ANNO_TOOL_SELECT;
+            invalidate_doc_full(app);
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            save_app_config(app);
+            break;
+        case IDM_EYEDROP_COPY_HEX: {
+            WCHAR hex[10];
+            format_hex_w(app->picked_col, hex);
+            copy_wstr_to_clipboard(app->hwnd_main, hex, 7);
+            app->anno.active_tool = ANNO_TOOL_SELECT;
+            update_menu_checks(app);
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            break;
+        }
     }
 }
 
 static void build_status_strings(const AppState* app, WCHAR* left, size_t lcap, WCHAR* right, size_t rcap) {
     WCHAR num[24];
+    uint32_t anno_cnt = app->anno.hl_count + app->anno.stroke_count;
     left[0] = 0;
     right[0] = 0;
 
@@ -2082,6 +3998,9 @@ static void build_status_strings(const AppState* app, WCHAR* left, size_t lcap, 
         xp_wcscat_s(left, lcap, app->doc->pool.data + lk->href_off);
     } else if (app->is_demo) {
         xp_wcscpy_s(left, lcap, i18n_get(STR_SHOWCASE_STATUS));
+        xp_wcscat_s(left, lcap, L"  [");
+        xp_wcscat_s(left, lcap, i18n_get(STR_STAT_READONLY));
+        xp_wcscat_s(left, lcap, L"]");
     } else if (!app->file_path[0]) {
         xp_wcscpy_s(left, lcap, i18n_get(STR_UNTITLED));
     } else {
@@ -2092,6 +4011,29 @@ static void build_status_strings(const AppState* app, WCHAR* left, size_t lcap, 
         xp_wcscat_s(left, lcap, i18n_get(STR_STAT_MODIFIED));
         xp_wcscat_s(left, lcap, L"]");
     }
+    if (app->anno.active_tool != ANNO_TOOL_SELECT) {
+        I18nId tid = STR_STAT_TOOL_HL;
+        if (app->anno.active_tool == ANNO_TOOL_PEN)        tid = STR_STAT_TOOL_PEN;
+        if (app->anno.active_tool == ANNO_TOOL_MARKER)     tid = STR_STAT_TOOL_MARKER;
+        if (app->anno.active_tool == ANNO_TOOL_ERASER)     tid = STR_STAT_TOOL_ERASER;
+        if (app->anno.active_tool == ANNO_TOOL_EYEDROPPER) tid = STR_STAT_TOOL_EYEDROP;
+        xp_wcscat_s(left, lcap, L"  [");
+        xp_wcscat_s(left, lcap, i18n_get(tid));
+        xp_wcscat_s(left, lcap, L"]");
+    }
+    if (anno_cnt > 0 || app->anno.has_custom_bg || app->anno.has_custom_fg || app->anno.has_bg_img) {
+        xp_wcscat_s(left, lcap, L"  [");
+        xp_wcscat_s(left, lcap, i18n_get(STR_STAT_ANNO_TAG));
+        xp_int_to_wstr((int)anno_cnt, num, 24);
+        xp_wcscat_s(left, lcap, num);
+        if (app->anno.dirty) xp_wcscat_s(left, lcap, L"*");
+        xp_wcscat_s(left, lcap, L"]");
+    }
+
+    if (app->edit_mode == MODE_SPLIT) xp_wcscat_s(right, rcap, i18n_get(STR_STAT_MODE_SPLIT));
+    else if (app->edit_mode == MODE_EDIT) xp_wcscat_s(right, rcap, i18n_get(STR_STAT_MODE_EDIT));
+    else xp_wcscat_s(right, rcap, i18n_get(STR_STAT_MODE_READ));
+    xp_wcscat_s(right, rcap, L"  |  ");
 
     if (app->doc) {
         int parse_ms = (app->doc->parse_us + 500) / 1000;
@@ -2123,6 +4065,73 @@ static void build_status_strings(const AppState* app, WCHAR* left, size_t lcap, 
 }
 
 /* =========================================================================
+ * Persistent Configuration Save (Portable .ini + %APPDATA% Fallback)
+ * ========================================================================= */
+static void save_app_config(AppState* app) {
+    AppConfig* cfg;
+    WINDOWPLACEMENT wp;
+    if (!app || !app->config_ready) return;
+    cfg = (AppConfig*)xp_calloc(1, sizeof(AppConfig));
+    if (!cfg) return;
+    config_init_defaults(cfg);
+
+    if (app->hwnd_main && IsWindow(app->hwnd_main)) {
+        memset(&wp, 0, sizeof(wp));
+        wp.length = sizeof(wp);
+        if (GetWindowPlacement(app->hwnd_main, &wp)) {
+            cfg->has_win_rect  = 1;
+            cfg->win_x         = wp.rcNormalPosition.left;
+            cfg->win_y         = wp.rcNormalPosition.top;
+            cfg->win_w         = wp.rcNormalPosition.right - wp.rcNormalPosition.left;
+            cfg->win_h         = wp.rcNormalPosition.bottom - wp.rcNormalPosition.top;
+            cfg->win_maximized = (wp.showCmd == SW_SHOWMAXIMIZED) ? 1 : 0;
+        }
+    }
+
+    cfg->theme_id         = (int)app->theme_id;
+    cfg->zoom_pct         = app->zoom_pct;
+    cfg->show_sidebar     = app->show_sidebar ? 1 : 0;
+    cfg->sidebar_w_96     = MulDiv(app->sidebar_w, 96, app->dpi > 0 ? app->dpi : 96);
+    if (cfg->sidebar_w_96 < 140) cfg->sidebar_w_96 = 140;
+    cfg->wide_mode        = app->wide_mode ? 1 : 0;
+    cfg->auto_reload      = app->auto_reload ? 1 : 0;
+    cfg->edit_split_pct   = app->edit_split_pct;
+    cfg->use_builtin_math = app->fc.use_builtin_math ? 1 : 0;
+
+    cfg->has_lang = 1;
+    cfg->lang_id  = (int)i18n_get_lang();
+    xp_wcscpy_s(cfg->custom_lang_path, MAX_PATH, app->custom_lang_path);
+
+    cfg->has_custom_bg  = app->anno.has_custom_bg;
+    cfg->custom_bg      = app->anno.custom_bg;
+    cfg->has_custom_fg  = app->anno.has_custom_fg;
+    cfg->custom_fg      = app->anno.custom_fg;
+    cfg->has_bg_img     = app->anno.has_bg_img;
+    xp_wcscpy_s(cfg->bg_img_path, MAX_PATH, app->anno.bg_img_path);
+    cfg->bg_img_fit     = (int)app->anno.bg_img_fit;
+    cfg->bg_img_opacity = app->anno.bg_img_opacity;
+    cfg->bg_img_auto    = app->anno.bg_img_auto;
+
+    cfg->hl_color   = app->anno.hl_color;
+    cfg->fg_color   = app->anno.fg_color;
+    cfg->pen_color  = app->anno.pen_color;
+    cfg->pen_width  = app->anno.pen_width;
+    cfg->auto_align = app->anno.auto_align;
+    memcpy(cfg->custom_colors, app->custom_colors, sizeof(cfg->custom_colors));
+
+    if (!app->is_demo && app->file_path[0]) {
+        xp_wcscpy_s(cfg->last_file, MAX_PATH, app->file_path);
+        cfg->last_scroll_y = app->scroll_y;
+    } else {
+        cfg->last_file[0]  = 0;
+        cfg->last_scroll_y = 0;
+    }
+
+    config_save_default(app->hinst, cfg);
+    xp_free(cfg);
+}
+
+/* =========================================================================
  * Main Window Proc
  * ========================================================================= */
 static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2130,12 +4139,14 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
         case WM_CREATE: {
             HDC hdc;
+            int init_sw = app->init_sidebar_w_96 > 0 ? app->init_sidebar_w_96 : 230;
             app->hwnd_main = hwnd;
             app->dpi = xp_get_window_dpi(hwnd);
-            app->sidebar_w = MulDiv(230, app->dpi, 96);
+            app->sidebar_w = MulDiv(init_sw, app->dpi, 96);
 
             hdc = GetDC(hwnd);
             font_cache_init(&app->fc, hdc, app->dpi, app->zoom_pct);
+            font_cache_set_builtin_math(&app->fc, app->init_use_builtin_math);
             ReleaseDC(hwnd, hdc);
 
             app->hwnd_sidebar = CreateWindowExW(0, CLS_SIDEBAR, L"", WS_CHILD | WS_VISIBLE,
@@ -2144,7 +4155,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                                 WS_CHILD | WS_VSCROLL | WS_HSCROLL |
                                                 ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_WANTRETURN,
                                                 225, 0, 400, 400, hwnd, (HMENU)IDC_EDITOR, app->hinst, NULL);
-            app->hwnd_doc     = CreateWindowExW(0, CLS_DOC, L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP,
+            app->hwnd_doc     = CreateWindowExW(0, CLS_DOC, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                                                 225, 0, 600, 400, hwnd, NULL, app->hinst, NULL);
             app->hwnd_find    = CreateWindowExW(0, CLS_FIND, L"", WS_CHILD,
                                                 225, 0, 600, 36, hwnd, NULL, app->hinst, NULL);
@@ -2156,13 +4167,13 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                                    WS_CHILD | WS_VISIBLE | SS_CENTER,
                                                    0, 0, 60, 20, app->hwnd_find, (HMENU)IDC_FIND_COUNT, app->hinst, NULL);
             app->hwnd_find_prev  = CreateWindowExW(0, L"BUTTON", i18n_get(STR_FIND_PREV_BTN),
-                                                   WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                                   WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                                                    0, 0, 56, 24, app->hwnd_find, (HMENU)IDC_FIND_PREV, app->hinst, NULL);
             app->hwnd_find_next  = CreateWindowExW(0, L"BUTTON", i18n_get(STR_FIND_NEXT_BTN),
-                                                   WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                                   WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                                                    0, 0, 56, 24, app->hwnd_find, (HMENU)IDC_FIND_NEXT, app->hinst, NULL);
             app->hwnd_find_close = CreateWindowExW(0, L"BUTTON", L"X",
-                                                   WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+                                                   WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
                                                    0, 0, 28, 24, app->hwnd_find, (HMENU)IDC_FIND_CLOSE, app->hinst, NULL);
 
             recreate_ui_fonts(app);
@@ -2174,10 +4185,78 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             app->orig_find_proc   = (WNDPROC)SetWindowLongPtrW(app->hwnd_find_edit, GWLP_WNDPROC, (LONG_PTR)find_edit_proc);
             app->orig_editor_proc = (WNDPROC)SetWindowLongPtrW(app->hwnd_editor, GWLP_WNDPROC, (LONG_PTR)editor_edit_proc);
 
+            apply_menu_theme(app);
+            xp_set_dark_titlebar(hwnd, theme_get(app->theme_id)->is_dark);
+            xp_set_control_dark_theme(app->hwnd_editor, theme_get(app->theme_id)->is_dark);
+            xp_set_control_dark_theme(app->hwnd_find_edit, theme_get(app->theme_id)->is_dark);
+
             DragAcceptFiles(hwnd, TRUE);
             SetTimer(hwnd, TIMER_WATCH, 500, NULL);
             return 0;
         }
+
+        case WM_UAHDRAWMENU: {
+            XpUahMenu* uah = (XpUahMenu*)lp;
+            MENUBARINFO mbi;
+            RECT wrc;
+            memset(&mbi, 0, sizeof(mbi));
+            mbi.cbSize = sizeof(mbi);
+            if (uah && uah->hdc && GetMenuBarInfo(hwnd, OBJID_MENU, 0, &mbi) && GetWindowRect(hwnd, &wrc)) {
+                const Theme* th = theme_get(app->theme_id);
+                RECT rc_bar;
+                HBRUSH br;
+                rc_bar.left   = mbi.rcBar.left   - wrc.left;
+                rc_bar.top    = mbi.rcBar.top    - wrc.top;
+                rc_bar.right  = mbi.rcBar.right  - wrc.left;
+                rc_bar.bottom = mbi.rcBar.bottom - wrc.top + 1;
+                br = CreateSolidBrush(th->status_bg);
+                FillRect(uah->hdc, &rc_bar, br);
+                DeleteObject(br);
+                return 0;
+            }
+            break;
+        }
+
+        case WM_NCPAINT: {
+            LRESULT res = DefWindowProcW(hwnd, msg, wp, lp);
+            paint_menubar_nc_chrome(app, hwnd);
+            return res;
+        }
+
+        case WM_NCACTIVATE: {
+            LRESULT res = DefWindowProcW(hwnd, msg, wp, lp);
+            paint_menubar_nc_chrome(app, hwnd);
+            return res;
+        }
+
+        case WM_INITMENUPOPUP:
+            if (!HIWORD(lp)) update_menu_checks(app);
+            return 0;
+
+        case WM_EXITMENULOOP:
+            paint_menubar_nc_chrome(app, hwnd);
+            break;
+
+        case WM_MEASUREITEM: {
+            MEASUREITEMSTRUCT* mis = (MEASUREITEMSTRUCT*)lp;
+            if (mis && mis->CtlType == ODT_MENU) {
+                handle_menu_measure_item(app, hwnd, mis);
+                return TRUE;
+            }
+            break;
+        }
+
+        case WM_DRAWITEM: {
+            DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lp;
+            if (dis && dis->CtlType == ODT_MENU) {
+                handle_menu_draw_item(app, dis);
+                return TRUE;
+            }
+            break;
+        }
+
+        case WM_MENUCHAR:
+            return handle_menu_char((HMENU)lp, (WCHAR)LOWORD(wp));
 
         case WM_CTLCOLOREDIT: {
             if ((HWND)lp == app->hwnd_editor) {
@@ -2309,6 +4388,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (app->dragging_split) {
                 app->dragging_split = 0;
                 ReleaseCapture();
+                save_app_config(app);
                 return 0;
             }
             break;
@@ -2317,7 +4397,18 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             HDROP hdrop = (HDROP)wp;
             WCHAR path[MAX_PATH];
             if (DragQueryFileW(hdrop, 0, path, MAX_PATH) > 0) {
-                load_file(app, path, 0, 1);
+                size_t pl = xp_wcslen(path);
+                if (pl > 7 && xp_wcsicmp(path + pl - 7, L".mdnote") == 0) {
+                    import_mdnote_path(app, path);
+                } else if ((pl > 4 && (xp_wcsicmp(path + pl - 4, L".png") == 0 ||
+                                       xp_wcsicmp(path + pl - 4, L".jpg") == 0 ||
+                                       xp_wcsicmp(path + pl - 4, L".bmp") == 0 ||
+                                       xp_wcsicmp(path + pl - 4, L".gif") == 0)) ||
+                           (pl > 5 && xp_wcsicmp(path + pl - 5, L".jpeg") == 0)) {
+                    set_bg_image_path(app, path);
+                } else {
+                    load_file(app, path, 0, 1);
+                }
             }
             DragFinish(hdrop);
             return 0;
@@ -2348,18 +4439,17 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (wp == TIMER_COPIED) {
                 KillTimer(hwnd, TIMER_COPIED);
                 app->copied_blk = -1;
-                if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, NULL, FALSE);
+                invalidate_doc_full(app);
                 return 0;
             }
             break;
 
         case WM_COMMAND:
             if (LOWORD(wp) == IDC_EDITOR && HIWORD(wp) == EN_CHANGE) {
-                if (!app->syncing_editor) {
+                if (!app->syncing_editor && !app->is_demo) {
                     if (!app->is_dirty) {
                         app->is_dirty = 1;
                         update_title(app);
-                        update_menubar_quick_items(app);
                         InvalidateRect(app->hwnd_main, NULL, FALSE);
                     }
                     /* Live preview debounce: 140ms */
@@ -2389,8 +4479,23 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case 'O': handle_command(app, IDM_FILE_OPEN); return 0;
                     case 'S': handle_command(app, shift ? IDM_FILE_SAVE_AS : IDM_FILE_SAVE); return 0;
                     case 'E': handle_command(app, IDM_FILE_EXPORT_HTML); return 0;
-                    case 'M': handle_command(app, app->edit_mode == MODE_SPLIT ? IDM_EDIT_MODE_READ : IDM_EDIT_MODE_SPLIT); return 0;
-                    case 'C': handle_command(app, IDM_EDIT_COPY); return 0;
+                    case 'M':
+                        if (shift) { handle_command(app, IDM_ANNO_SAVE_NOTE); return 0; }
+                        handle_command(app, app->edit_mode == MODE_SPLIT ? IDM_EDIT_MODE_READ : IDM_EDIT_MODE_SPLIT);
+                        return 0;
+                    case 'I':
+                        if (shift) { handle_command(app, IDM_ANNO_IMPORT_NOTE); return 0; }
+                        break;
+                    case 'Z':
+                        handle_command(app, IDM_ANNO_UNDO);
+                        return 0;
+                    case 'Y':
+                        handle_command(app, IDM_ANNO_REDO);
+                        return 0;
+                    case 'H': handle_command(app, IDM_ANNO_HL_APPLY); return 0;
+                    case 'C':
+                        handle_command(app, shift ? IDM_ANNO_FG_APPLY : IDM_EDIT_COPY);
+                        return 0;
                     case 'A': handle_command(app, IDM_EDIT_SELECT_ALL); return 0;
                     case 'F': handle_command(app, IDM_EDIT_FIND); return 0;
                     case 'B': handle_command(app, IDM_VIEW_SIDEBAR); return 0;
@@ -2409,7 +4514,10 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 case VK_F2:     handle_command(app, app->edit_mode == MODE_READ ? IDM_EDIT_MODE_SPLIT : IDM_EDIT_MODE_READ); return 0;
                 case VK_F5:     handle_command(app, IDM_FILE_RELOAD); return 0;
                 case VK_F3:     handle_command(app, shift ? IDM_EDIT_FIND_PREV : IDM_EDIT_FIND_NEXT); return 0;
-                case VK_ESCAPE: close_find_bar(app); return 0;
+                case VK_ESCAPE:
+                    if (app->show_find) close_find_bar(app);
+                    else if (app->anno.active_tool != ANNO_TOOL_SELECT) handle_command(app, IDM_ANNO_TOOL_SELECT);
+                    return 0;
                 case VK_UP:     scroll_doc_to(app, app->scroll_y - font_scale_px(&app->fc, 48)); return 0;
                 case VK_DOWN:   scroll_doc_to(app, app->scroll_y + font_scale_px(&app->fc, 48)); return 0;
                 case VK_PRIOR:  scroll_doc_to(app, app->scroll_y - (view_h - 48)); return 0;
@@ -2423,6 +4531,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         case WM_CLOSE:
             if (!confirm_discard_unsaved(app)) return 0;
+            save_app_config(app);
             DestroyWindow(hwnd);
             return 0;
 
@@ -2445,6 +4554,9 @@ static int app_main(HINSTANCE hinst) {
     int argc = 0;
     WCHAR** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     AppState* app;
+    AppConfig* cfg;
+    int win_x = CW_USEDEFAULT, win_y = CW_USEDEFAULT, win_w = 1180, win_h = 780;
+    int win_max = 0;
 
     xp_init_dpi_awareness();
     i18n_init();
@@ -2452,41 +4564,100 @@ static int app_main(HINSTANCE hinst) {
     xp_img_init();
 
     app = (AppState*)xp_calloc(1, sizeof(AppState));
-    if (!app) {
+    cfg = (AppConfig*)xp_calloc(1, sizeof(AppConfig));
+    if (!app || !cfg) {
+        xp_free(app);
+        xp_free(cfg);
         if (argv) LocalFree(argv);
         xp_img_shutdown();
         fonts_shutdown();
         i18n_free();
         return 1;
     }
-    g_app = app;
-    app->hinst          = hinst;
-    app->dpi            = 96;
-    app->zoom_pct       = 100;
-    app->theme_id       = THEME_LIGHT;
-    app->show_sidebar   = 1;
-    app->wide_mode      = 0;
-    app->source_mode    = 0;
-    app->auto_reload    = 1;
-    app->edit_mode      = MODE_READ;
-    app->edit_split_pct = 48;
-    app->hover_vis_toc  = -1;
-    app->hover_link_idx = -1;
-    app->hover_copy_blk = -1;
-    app->copied_blk     = -1;
-    app->ctx_link_idx   = -1;
-    app->cur_match      = -1;
-    app->hist_pos       = -1;
-    app->ed_split_x     = -1;
+    config_load_default(hinst, cfg);
 
+    /* Restore saved UI language before building the menu bar */
+    if (cfg->has_lang) {
+        if (cfg->lang_id == LANG_CUSTOM && cfg->custom_lang_path[0] &&
+            i18n_load_file(cfg->custom_lang_path) > 0) {
+            xp_wcscpy_s(app->custom_lang_path, MAX_PATH, cfg->custom_lang_path);
+        } else if (cfg->lang_id >= 0 && cfg->lang_id < LANG_BUILTIN_COUNT) {
+            i18n_set_lang((LangId)cfg->lang_id);
+        }
+    }
+
+    g_app = app;
+    app->hinst                 = hinst;
+    app->dpi                   = 96;
+    app->zoom_pct              = cfg->zoom_pct;
+    app->theme_id              = (ThemeId)cfg->theme_id;
+    app->show_sidebar          = cfg->show_sidebar;
+    app->init_sidebar_w_96     = cfg->sidebar_w_96;
+    app->init_use_builtin_math = cfg->use_builtin_math;
+    app->wide_mode             = cfg->wide_mode;
+    app->source_mode           = 0;
+    app->auto_reload           = cfg->auto_reload;
+    app->edit_mode             = MODE_READ;
+    app->edit_split_pct        = cfg->edit_split_pct;
+    app->hover_vis_toc         = -1;
+    app->hover_link_idx        = -1;
+    app->hover_copy_blk        = -1;
+    app->copied_blk            = -1;
+    app->ctx_link_idx          = -1;
+    app->cur_match             = -1;
+    app->hist_pos              = -1;
+    app->ed_split_x            = -1;
+    app->last_active_toc       = -2;
+    app->doc_dirty             = 1;
+    app->doc_dirty_full        = 1;
+
+    anno_init(&app->anno);
+    app->anno.hl_color       = cfg->hl_color;
+    app->anno.fg_color       = cfg->fg_color;
+    app->anno.pen_color      = cfg->pen_color;
+    app->anno.pen_width      = cfg->pen_width;
+    app->anno.auto_align     = cfg->auto_align;
+    app->anno.has_custom_bg  = cfg->has_custom_bg;
+    app->anno.custom_bg      = cfg->custom_bg;
+    app->anno.has_custom_fg  = cfg->has_custom_fg;
+    app->anno.custom_fg      = cfg->custom_fg;
+    app->anno.bg_img_fit     = (AnnoBgFit)cfg->bg_img_fit;
+    app->anno.bg_img_opacity = cfg->bg_img_opacity;
+    app->anno.bg_img_auto    = cfg->bg_img_auto;
+    if (cfg->has_bg_img && cfg->bg_img_path[0] &&
+        GetFileAttributesW(cfg->bg_img_path) != INVALID_FILE_ATTRIBUTES) {
+        app->anno.has_bg_img = 1;
+        xp_wcscpy_s(app->anno.bg_img_path, MAX_PATH, cfg->bg_img_path);
+    }
+    memcpy(app->custom_colors, cfg->custom_colors, sizeof(app->custom_colors));
+
+    /* Validate saved window bounds against current virtual desktop (prevents off-screen windows!) */
+    if (cfg->has_win_rect && cfg->win_w >= 400 && cfg->win_h >= 300) {
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (vw < 640) vw = GetSystemMetrics(SM_CXSCREEN);
+        if (vh < 480) vh = GetSystemMetrics(SM_CYSCREEN);
+        if (cfg->win_x + cfg->win_w > vx + 80 && cfg->win_x < vx + vw - 80 &&
+            cfg->win_y + 60 > vy && cfg->win_y < vy + vh - 60) {
+            win_x = cfg->win_x;
+            win_y = cfg->win_y;
+            win_w = cfg->win_w;
+            win_h = cfg->win_h;
+        }
+    }
+    win_max = cfg->win_maximized;
     layout_init(&app->layout);
     render_surface_init(&app->surf_doc);
     render_surface_init(&app->surf_side);
     render_surface_init(&app->surf_status);
+    render_surface_init(&app->surf_badge);
+    render_bg_cache_init(&app->bg_cache);
 
     memset(&wc, 0, sizeof(wc));
     wc.cbSize        = sizeof(wc);
-    wc.style         = CS_HREDRAW | CS_VREDRAW;
+    wc.style         = 0;
     wc.lpfnWndProc   = main_wnd_proc;
     wc.hInstance     = hinst;
     wc.hIcon         = LoadIconW(hinst, MAKEINTRESOURCEW(1));
@@ -2495,13 +4666,14 @@ static int app_main(HINSTANCE hinst) {
     wc.lpszClassName = CLS_MAIN;
     RegisterClassExW(&wc);
 
+    wc.style         = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc   = sidebar_proc;
     wc.hIcon         = NULL;
     wc.hIconSm       = NULL;
     wc.lpszClassName = CLS_SIDEBAR;
     RegisterClassExW(&wc);
 
-    wc.style         = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    wc.style         = CS_DBLCLKS;
     wc.lpfnWndProc   = doc_view_proc;
     wc.hCursor       = LoadCursorW(NULL, IDC_IBEAM);
     wc.lpszClassName = CLS_DOC;
@@ -2519,14 +4691,15 @@ static int app_main(HINSTANCE hinst) {
     wc.lpszClassName = CLS_ABOUT;
     RegisterClassExW(&wc);
 
-    app->hmenu = create_main_menu();
+    app->hmenu = create_main_menu(app);
     app->hwnd_main = CreateWindowExW(
         0, CLS_MAIN, i18n_get(STR_APP_NAME),
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-        CW_USEDEFAULT, CW_USEDEFAULT, 1180, 780,
+        win_x, win_y, win_w, win_h,
         NULL, app->hmenu, hinst, NULL);
 
     if (!app->hwnd_main) {
+        xp_free(cfg);
         if (argv) LocalFree(argv);
         xp_img_shutdown();
         fonts_shutdown();
@@ -2538,15 +4711,23 @@ static int app_main(HINSTANCE hinst) {
         if (!load_file(app, argv[1], 0, 0)) {
             load_demo(app, 0);
         }
+    } else if (cfg->last_file[0] && GetFileAttributesW(cfg->last_file) != INVALID_FILE_ATTRIBUTES) {
+        if (load_file(app, cfg->last_file, 0, 0)) {
+            if (cfg->last_scroll_y > 0) scroll_doc_to(app, cfg->last_scroll_y);
+        } else {
+            load_demo(app, 0);
+        }
     } else {
         load_demo(app, 0);
     }
+    xp_free(cfg);
     if (argv) LocalFree(argv);
 
-    update_menubar_quick_items(app);
-    ShowWindow(app->hwnd_main, SW_SHOWDEFAULT);
+    update_menu_checks(app);
+    ShowWindow(app->hwnd_main, win_max ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
     UpdateWindow(app->hwnd_main);
     SetFocus(app->hwnd_doc);
+    app->config_ready = 1;
 
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -2557,6 +4738,10 @@ static int app_main(HINSTANCE hinst) {
     if (app->hfont_ctrl) DeleteObject(app->hfont_ctrl);
     if (app->hfont_editor) DeleteObject(app->hfont_editor);
     if (app->hbr_editor) DeleteObject(app->hbr_editor);
+    if (app->hbr_menubar) DeleteObject(app->hbr_menubar);
+    if (app->hbr_menupopup) DeleteObject(app->hbr_menupopup);
+    if (app->hbr_find_edit) DeleteObject(app->hbr_find_edit);
+    anno_free(&app->anno);
     xp_free(app->toc_collapsed);
     xp_free(app->matches);
     xp_free(app->raw_utf8);
@@ -2566,6 +4751,10 @@ static int app_main(HINSTANCE hinst) {
     render_surface_free(&app->surf_doc);
     render_surface_free(&app->surf_side);
     render_surface_free(&app->surf_status);
+    render_surface_free(&app->surf_badge);
+    render_bg_cache_free(&app->bg_cache);
+    render_cleanup_resources();
+    math_cache_clear();
     xp_free(app);
     xp_img_shutdown();
     fonts_shutdown();

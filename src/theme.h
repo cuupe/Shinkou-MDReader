@@ -87,7 +87,7 @@ typedef struct Theme {
 } Theme;
 
 typedef struct CachedFont {
-    int      family;     /* 0 = sans, 1 = mono */
+    int      family;     /* 0 = sans, 1 = mono, 2 = math */
     int      px_height;
     int      weight;
     uint8_t  italic;
@@ -97,6 +97,7 @@ typedef struct CachedFont {
     int      tm_height;
     int      tm_ascent;
     int      tm_ave_char_w;
+    uint8_t* sym_cache;  /* lazy 736-byte 2-bit cache for 0x0370..0x03FF & 0x2010..0x2AFF */
 } CachedFont;
 
 #define FONT_CACHE_MAX 96
@@ -120,6 +121,9 @@ int          fonts_has_builtin_math(void);
 void         fonts_shutdown(void);
 
 const Theme* theme_get(ThemeId id);
+void         theme_build_effective(Theme* out, ThemeId base_id,
+                                   int has_custom_bg, COLORREF custom_bg,
+                                   int has_custom_fg, COLORREF custom_fg);
 void         font_cache_init(FontCache* fc, HDC hdc, int dpi, int zoom_pct);
 void         font_cache_set_builtin_math(FontCache* fc, int use_builtin);
 void         font_cache_reset(FontCache* fc, int dpi, int zoom_pct);
@@ -134,5 +138,8 @@ const CachedFont* font_cache_get(FontCache* fc, HDC hdc, int family, int logical
 
 /* Convenience helper for a DocRun style + optional heading level (0 for body) */
 const CachedFont* font_cache_for_run(FontCache* fc, HDC hdc, uint32_t style, int heading_level, int is_ui);
+
+/* O(1) cached check whether symbol char c is missing from CachedFont (needs XPMath fallback) */
+int          cached_font_needs_math_fb(const CachedFont* cf, HDC hdc, WCHAR c);
 
 #endif /* THEME_H */

@@ -701,6 +701,10 @@ typedef BOOL (WINAPI *PFN_AlphaBlend)(HDC, int, int, int, int, HDC, int, int, in
 static PFN_GetDpiForWindow g_pfnGetDpiForWindow = NULL;
 static PFN_AlphaBlend      g_pfnAlphaBlend = NULL;
 static HMODULE             g_hMsimg32 = NULL;
+static HDC                 g_alpha_dc = NULL;
+static HBITMAP             g_alpha_bmp = NULL;
+static HGDIOBJ             g_alpha_old = NULL;
+static unsigned char*      g_alpha_bits = NULL;
 
 void xp_init_dpi_awareness(void) {
     HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
@@ -765,6 +769,21 @@ void xp_set_dark_titlebar(HWND hwnd, BOOL dark) {
     }
 }
 
+typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
+
+void xp_set_control_dark_theme(HWND hwnd, BOOL dark) {
+    HMODULE hUx;
+    if (!hwnd) return;
+    hUx = LoadLibraryW(L"uxtheme.dll");
+    if (hUx) {
+        PFN_SetWindowTheme pfn = (PFN_SetWindowTheme)GetProcAddress(hUx, "SetWindowTheme");
+        if (pfn) {
+            pfn(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", NULL);
+        }
+        FreeLibrary(hUx);
+    }
+}
+
 BOOL xp_alpha_fill_rect(HDC hdc, const RECT* rc, COLORREF color, BYTE alpha) {
     int w = rc->right - rc->left;
     int h = rc->bottom - rc->top;
@@ -776,48 +795,68 @@ BOOL xp_alpha_fill_rect(HDC hdc, const RECT* rc, COLORREF color, BYTE alpha) {
         }
     }
     if (g_pfnAlphaBlend) {
-        HDC mem = CreateCompatibleDC(hdc);
-        if (mem) {
-            BITMAPINFO bmi;
-            void* bits = NULL;
-            HBITMAP bmp;
-            memset(&bmi, 0, sizeof(bmi));
-            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmi.bmiHeader.biWidth = 1;
-            bmi.bmiHeader.biHeight = 1;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-            if (bmp && bits) {
-                HGDIOBJ old = SelectObject(mem, bmp);
-                unsigned char* p = (unsigned char*)bits;
-                BLENDFUNCTION bf;
-                p[0] = GetBValue(color);
-                p[1] = GetGValue(color);
-                p[2] = GetRValue(color);
-                p[3] = 255;
-                bf.BlendOp = AC_SRC_OVER;
-                bf.BlendFlags = 0;
-                bf.SourceConstantAlpha = alpha;
-                bf.AlphaFormat = 0;
-                g_pfnAlphaBlend(hdc, rc->left, rc->top, w, h, mem, 0, 0, 1, 1, bf);
-                SelectObject(mem, old);
-                DeleteObject(bmp);
-                DeleteDC(mem);
-                return TRUE;
+        if (!g_alpha_dc) {
+            HDC mem = CreateCompatibleDC(hdc);
+            if (mem) {
+                BITMAPINFO bmi;
+                void* bits = NULL;
+                HBITMAP bmp;
+                memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth       = 1;
+                bmi.bmiHeader.biHeight      = 1;
+                bmi.bmiHeader.biPlanes      = 1;
+                bmi.bmiHeader.biBitCount    = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+                if (bmp && bits) {
+                    g_alpha_dc   = mem;
+                    g_alpha_bmp  = bmp;
+                    g_alpha_old  = SelectObject(mem, bmp);
+                    g_alpha_bits = (unsigned char*)bits;
+                } else {
+                    if (bmp) DeleteObject(bmp);
+                    DeleteDC(mem);
+                }
             }
-            if (bmp) DeleteObject(bmp);
-            DeleteDC(mem);
+        }
+        if (g_alpha_dc && g_alpha_bits) {
+            BLENDFUNCTION bf;
+            g_alpha_bits[0] = GetBValue(color);
+            g_alpha_bits[1] = GetGValue(color);
+            g_alpha_bits[2] = GetRValue(color);
+            g_alpha_bits[3] = 255;
+            bf.BlendOp = AC_SRC_OVER;
+            bf.BlendFlags = 0;
+            bf.SourceConstantAlpha = alpha;
+            bf.AlphaFormat = 0;
+            g_pfnAlphaBlend(hdc, rc->left, rc->top, w, h, g_alpha_dc, 0, 0, 1, 1, bf);
+            return TRUE;
         }
     }
     /* Pure GDI fallback if msimg32 unavailable */
-    {
-        HBRUSH br = CreateSolidBrush(color);
-        FillRect(hdc, rc, br);
-        DeleteObject(br);
-    }
+    SetBkColor(hdc, color);
+    ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, rc, NULL, 0, NULL);
     return TRUE;
+}
+
+BOOL xp_alpha_blit_premul(HDC dst, int dx, int dy, int w, int h, HDC src, int sx, int sy) {
+    if (w <= 0 || h <= 0) return TRUE;
+    if (!g_hMsimg32) {
+        g_hMsimg32 = LoadLibraryW(L"msimg32.dll");
+        if (g_hMsimg32) {
+            g_pfnAlphaBlend = (PFN_AlphaBlend)GetProcAddress(g_hMsimg32, "AlphaBlend");
+        }
+    }
+    if (g_pfnAlphaBlend) {
+        BLENDFUNCTION bf;
+        bf.BlendOp = AC_SRC_OVER;
+        bf.BlendFlags = 0;
+        bf.SourceConstantAlpha = 255;
+        bf.AlphaFormat = AC_SRC_ALPHA;
+        return g_pfnAlphaBlend(dst, dx, dy, w, h, src, sx, sy, w, h, bf);
+    }
+    return FALSE;
 }
 
 /* =========================================================================
@@ -911,6 +950,15 @@ void xp_img_shutdown(void) {
         FreeLibrary(g_hGdip);
         g_hGdip = NULL;
         g_gdipToken = 0;
+    }
+    if (g_alpha_dc) {
+        if (g_alpha_old) SelectObject(g_alpha_dc, g_alpha_old);
+        if (g_alpha_bmp) DeleteObject(g_alpha_bmp);
+        DeleteDC(g_alpha_dc);
+        g_alpha_dc = NULL;
+        g_alpha_bmp = NULL;
+        g_alpha_old = NULL;
+        g_alpha_bits = NULL;
     }
     if (g_hMsimg32) {
         FreeLibrary(g_hMsimg32);

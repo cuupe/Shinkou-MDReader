@@ -121,6 +121,11 @@ int    layout_active_toc_index(const DocLayout* lo, const MdDoc* doc, int scroll
 void   layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* fc,
                        int doc_x, int doc_y, HitResult* out);
 
+/* Zero-GDI O(log B) hover check for links & code [Copy] buttons on WM_MOUSEMOVE */
+void   layout_hover_test(const DocLayout* lo, const MdDoc* doc,
+                         int doc_x, int doc_y,
+                         int32_t* out_link_idx, int32_t* out_copy_blk);
+
 /* Find all case-insensitive occurrences of query in flat_text */
 int    layout_find_all(const DocLayout* lo, const WCHAR* query, size_t qlen,
                        FindMatch** out_matches, int* out_count);

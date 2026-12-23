@@ -19,4 +19,7 @@ void math_draw(HDC hdc, FontCache* fc, const WCHAR* latex, size_t len,
                int x, int baseline_y, int base_logical_px, int is_display,
                COLORREF color);
 
+/* Free cached laid-out math ASTs (called on app shutdown / font reset) */
+void math_cache_clear(void);
+
 #endif /* MATH_RENDER_H */

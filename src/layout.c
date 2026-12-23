@@ -910,6 +910,69 @@ void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* 
     }
 }
 
+static int hover_test_lines(const DocLayout* lo, uint32_t line_start, uint32_t line_count,
+                            int doc_x, int doc_y, int32_t* out_link_idx) {
+    uint32_t i;
+    for (i = 0; i < line_count; i++) {
+        const LayoutLine* ln = &lo->lines[line_start + i];
+        if (doc_y >= ln->y && doc_y <= ln->y + ln->height) {
+            uint32_t si;
+            for (si = 0; si < ln->seg_count; si++) {
+                const LayoutSeg* seg = &lo->segs[ln->seg_start + si];
+                if (doc_x >= seg->x && doc_x <= seg->x + seg->w) {
+                    if ((seg->style & RUN_LINK) && seg->link_idx >= 0) {
+                        *out_link_idx = seg->link_idx;
+                    }
+                    return 1;
+                }
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void layout_hover_test(const DocLayout* lo, const MdDoc* doc,
+                       int doc_x, int doc_y,
+                       int32_t* out_link_idx, int32_t* out_copy_blk) {
+    uint32_t bi;
+    if (out_link_idx) *out_link_idx = -1;
+    if (out_copy_blk) *out_copy_blk = -1;
+    if (!lo || !doc || lo->block_count == 0) return;
+
+    bi = layout_first_visible_block(lo, doc_y);
+    if (bi >= lo->block_count) return;
+
+    {
+        const LayoutBlock* lb = &lo->blocks[bi];
+        const DocBlock* db = &doc->blocks[lb->doc_block_idx];
+        if (doc_y < lb->y_top || doc_y > lb->y_bottom) return;
+
+        if (db->type == BLK_CODE) {
+            if (doc_x >= lb->copy_btn_rc.left && doc_x <= lb->copy_btn_rc.right &&
+                doc_y >= lb->copy_btn_rc.top && doc_y <= lb->copy_btn_rc.bottom) {
+                if (out_copy_blk) *out_copy_blk = (int32_t)lb->doc_block_idx;
+            }
+        } else if (db->type == BLK_TABLE) {
+            uint32_t ci;
+            for (ci = 0; ci < lb->cell_count; ci++) {
+                const LayoutCellBox* cb = &lo->cells[lb->cell_start + ci];
+                if (doc_x >= cb->x && doc_x <= cb->x + cb->w &&
+                    doc_y >= cb->y && doc_y <= cb->y + cb->h) {
+                    int32_t lk = -1;
+                    hover_test_lines(lo, cb->line_start, cb->line_count, doc_x, doc_y, &lk);
+                    if (out_link_idx) *out_link_idx = lk;
+                    return;
+                }
+            }
+        } else if (lb->line_count > 0) {
+            int32_t lk = -1;
+            hover_test_lines(lo, lb->line_start, lb->line_count, doc_x, doc_y, &lk);
+            if (out_link_idx) *out_link_idx = lk;
+        }
+    }
+}
+
 /* Locate document Y for a flat_pos using binary search over layout->lines */
 static int find_y_for_flat_pos(const DocLayout* lo, uint32_t flat_pos) {
     uint32_t lo_i = 0, hi_i = lo->line_count;

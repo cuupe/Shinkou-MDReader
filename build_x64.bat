@@ -53,9 +53,11 @@ cl /nologo /c /O2 /Oi /GS- /W3 /utf-8 /DUNICODE /D_UNICODE /DMD4C_USE_UTF8 /DWIN
     "%PROJ%\third_party\md4c\src\entity.c" ^
     "%PROJ%\src\xp_crt.c" ^
     "%PROJ%\src\i18n.c" ^
+    "%PROJ%\src\config.c" ^
     "%PROJ%\src\syntax.c" ^
     "%PROJ%\src\md_doc.c" ^
     "%PROJ%\src\theme.c" ^
+    "%PROJ%\src\anno.c" ^
     "%PROJ%\src\math_render.c" ^
     "%PROJ%\src\layout.c" ^
     "%PROJ%\src\render.c" ^
@@ -69,9 +71,11 @@ link /nologo /NODEFAULTLIB /MANIFEST:NO /SUBSYSTEM:WINDOWS,5.02 /OSVERSION:5.02 
     "%BUILD%\entity.obj" ^
     "%BUILD%\xp_crt.obj" ^
     "%BUILD%\i18n.obj" ^
+    "%BUILD%\config.obj" ^
     "%BUILD%\syntax.obj" ^
     "%BUILD%\md_doc.obj" ^
     "%BUILD%\theme.obj" ^
+    "%BUILD%\anno.obj" ^
     "%BUILD%\math_render.obj" ^
     "%BUILD%\layout.obj" ^
     "%BUILD%\render.obj" ^

@@ -843,6 +843,16 @@ static void layout_node(MathParser* p, int idx, HDC hdc, FontCache* fc, int logi
             if (eff_dev < 8) eff_dev = 8;
             cf = math_get_font(fc, hdc, eff_px, n->flags);
             of = SelectObject(hdc, cf->hfont);
+            /* Resolve missing italic glyphs ONCE during layout instead of every paint frame! */
+            if (tlen == 1 && (n->flags & MF_ITALIC)) {
+                WORD gi = 0xFFFF;
+                if (GetGlyphIndicesW(hdc, txt, 1, &gi, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR || gi == 0xFFFF) {
+                    SelectObject(hdc, of);
+                    n->flags &= (uint8_t)~MF_ITALIC;
+                    cf = math_get_font(fc, hdc, eff_px, n->flags);
+                    of = SelectObject(hdc, cf->hfont);
+                }
+            }
             if (tlen > 0) GetTextExtentPoint32W(hdc, txt, tlen, &sz);
             SelectObject(hdc, of);
 
@@ -1103,8 +1113,15 @@ static void draw_delim_vec(HDC hdc, WCHAR ch, int x, int y_top, int y_bot, int w
     int h = y_bot - y_top;
     int mid = (y_top + y_bot) / 2;
     int pen_w = (h > 42) ? 2 : 1;
-    HPEN pen = CreatePen(PS_SOLID, pen_w, col);
-    HGDIOBJ op = SelectObject(hdc, pen);
+    HPEN pen = NULL;
+    HGDIOBJ op;
+    if (pen_w == 1) {
+        op = SelectObject(hdc, GetStockObject(DC_PEN));
+        SetDCPenColor(hdc, col);
+    } else {
+        pen = CreatePen(PS_SOLID, pen_w, col);
+        op = SelectObject(hdc, pen);
+    }
 
     if (ch == L'(') {
         POINT pts[5];
@@ -1183,7 +1200,7 @@ static void draw_delim_vec(HDC hdc, WCHAR ch, int x, int y_top, int y_bot, int w
     }
 
     SelectObject(hdc, op);
-    DeleteObject(pen);
+    if (pen) DeleteObject(pen);
 }
 
 static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
@@ -1201,21 +1218,8 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             const CachedFont* cf = math_get_font(fc, hdc, n->font_px, n->flags);
             const WCHAR* txt = n->ext_text ? n->ext_text : n->text;
             int tlen = n->ext_text ? (int)n->ext_len : (int)n->text_len;
-            HGDIOBJ of;
-            int ty;
-            /* If italic font lacks a symbol glyph (e.g. non-Greek symbol), fall back cleanly to Regular XPMath! */
-            if (tlen == 1 && (n->flags & MF_ITALIC)) {
-                WORD gi = 0xFFFF;
-                of = SelectObject(hdc, cf->hfont);
-                if (GetGlyphIndicesW(hdc, txt, 1, &gi, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR || gi == 0xFFFF) {
-                    SelectObject(hdc, of);
-                    cf = math_get_font(fc, hdc, n->font_px, (uint8_t)(n->flags & ~MF_ITALIC));
-                    of = SelectObject(hdc, cf->hfont);
-                }
-            } else {
-                of = SelectObject(hdc, cf->hfont);
-            }
-            ty = ((n->flags & (MF_BIGOP | MF_INTOP)) && tlen == 1)
+            HGDIOBJ of = SelectObject(hdc, cf->hfont);
+            int ty = ((n->flags & (MF_BIGOP | MF_INTOP)) && tlen == 1)
                 ? (baseline_y + n->aux_y)
                 : (baseline_y - cf->tm_ascent);
             SetTextColor(hdc, col);
@@ -1241,14 +1245,15 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             int bw    = n->aux_w;
             int gap   = n->aux_h;
 
-            /* Fraction rule */
+            /* Fraction rule (zero-alloc ETO_OPAQUE fill!) */
             if (!(n->flags & 1)) {
-                HPEN pen = CreatePen(PS_SOLID, font_scale_px(fc, 1), col);
-                HGDIOBJ op = SelectObject(hdc, pen);
-                MoveToEx(hdc, bar_x, bar_y, NULL);
-                LineTo(hdc, bar_x + bw, bar_y);
-                SelectObject(hdc, op);
-                DeleteObject(pen);
+                int bh = font_scale_px(fc, 1);
+                RECT frc;
+                if (bh < 1) bh = 1;
+                frc.left = bar_x; frc.top = bar_y - bh / 2;
+                frc.right = bar_x + bw; frc.bottom = frc.top + bh;
+                SetBkColor(hdc, col);
+                ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &frc, NULL, 0, NULL);
             }
             if (num_i >= 0) {
                 const MathNode* num = &p->nodes[num_i];
@@ -1273,9 +1278,17 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             int bot_y  = baseline_y + n->descent - 1;
             int rad_w  = (rad_i >= 0) ? p->nodes[rad_i].w : 8;
             int pen_w  = (font_scale_px(fc, 1) > 1) ? font_scale_px(fc, 1) : 1;
-            HPEN pen   = CreatePen(PS_SOLID, pen_w, col);
-            HGDIOBJ op = SelectObject(hdc, pen);
+            HPEN pen   = NULL;
+            HGDIOBJ op;
             POINT pts[5];
+
+            if (pen_w == 1) {
+                op = SelectObject(hdc, GetStockObject(DC_PEN));
+                SetDCPenColor(hdc, col);
+            } else {
+                pen = CreatePen(PS_SOLID, pen_w, col);
+                op = SelectObject(hdc, pen);
+            }
 
             /* Crisp vector radical sign + vinculum bar over radicand */
             pts[0].x = x + hook_w - font_scale_px(fc, 10); pts[0].y = top_y + (bot_y - top_y) * 58 / 100;
@@ -1286,7 +1299,7 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             Polyline(hdc, pts, 5);
 
             SelectObject(hdc, op);
-            DeleteObject(pen);
+            if (pen) DeleteObject(pen);
 
             if (idx_i >= 0) {
                 const MathNode* ixn = &p->nodes[idx_i];
@@ -1348,11 +1361,12 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             int in_i = (n->child_count > 0) ? n->children[0] : -1;
             int y_bar = baseline_y - n->ascent + font_scale_px(fc, 2);
             int w = n->w;
-            HPEN pen = CreatePen(PS_SOLID, 1, col);
-            HGDIOBJ op = SelectObject(hdc, pen);
+            HGDIOBJ op;
 
             if (in_i >= 0) draw_node(p, in_i, hdc, fc, x, baseline_y, col);
 
+            op = SelectObject(hdc, GetStockObject(DC_PEN));
+            SetDCPenColor(hdc, col);
             if (n->accent == ACC_BAR || n->accent == ACC_OVERLINE) {
                 MoveToEx(hdc, x, y_bar, NULL);
                 LineTo(hdc, x + w, y_bar);
@@ -1378,21 +1392,19 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
                 LineTo(hdc, ax - 3, y_bar + 3);
             } else if (n->accent == ACC_DOT || n->accent == ACC_DDOT) {
                 int cx = x + w / 2;
-                HBRUSH br = CreateSolidBrush(col);
                 RECT r1;
+                SetBkColor(hdc, col);
                 if (n->accent == ACC_DOT) {
                     r1.left = cx - 1; r1.top = y_bar; r1.right = cx + 1; r1.bottom = y_bar + 2;
-                    FillRect(hdc, &r1, br);
+                    ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &r1, NULL, 0, NULL);
                 } else {
                     r1.left = cx - 3; r1.top = y_bar; r1.right = cx - 1; r1.bottom = y_bar + 2;
-                    FillRect(hdc, &r1, br);
+                    ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &r1, NULL, 0, NULL);
                     r1.left = cx + 1; r1.top = y_bar; r1.right = cx + 3; r1.bottom = y_bar + 2;
-                    FillRect(hdc, &r1, br);
+                    ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &r1, NULL, 0, NULL);
                 }
-                DeleteObject(br);
             }
             SelectObject(hdc, op);
-            DeleteObject(pen);
             break;
         }
 
@@ -1453,42 +1465,129 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
 }
 
 /* =========================================================================
+ * 64-Entry Laid-Out Math AST Cache (Zero Parse/Layout/Alloc on Scroll!)
+ * ========================================================================= */
+#define MATH_CACHE_SLOTS 64
+
+typedef struct MathCacheEntry {
+    uint32_t   hash;
+    size_t     len;
+    WCHAR*     latex_copy;
+    int        base_px;
+    int        is_display;
+    int        dpi;
+    int        zoom_pct;
+    int        use_builtin;
+    uint32_t   lru_tick;
+    MathParser mp;
+    int        root;
+    int        valid;
+} MathCacheEntry;
+
+static MathCacheEntry g_math_cache[MATH_CACHE_SLOTS];
+static uint32_t       g_math_lru_clock = 0;
+
+static uint32_t math_fnv1a(const WCHAR* s, size_t len) {
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; i < len; i++) {
+        h ^= (uint32_t)s[i];
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static void math_cache_free_slot(MathCacheEntry* e) {
+    if (e->valid) {
+        mp_free(&e->mp);
+        xp_free(e->latex_copy);
+        memset(e, 0, sizeof(*e));
+    }
+}
+
+void math_cache_clear(void) {
+    int i;
+    for (i = 0; i < MATH_CACHE_SLOTS; i++) {
+        math_cache_free_slot(&g_math_cache[i]);
+    }
+    g_math_lru_clock = 0;
+}
+
+static const MathCacheEntry* math_cache_get_or_build(HDC hdc, FontCache* fc,
+                                                     const WCHAR* latex, size_t len,
+                                                     int base_logical_px, int is_display) {
+    uint32_t h = math_fnv1a(latex, len);
+    int i, victim = 0;
+    uint32_t oldest = 0xFFFFFFFFu;
+    MathCacheEntry* slot;
+
+    for (i = 0; i < MATH_CACHE_SLOTS; i++) {
+        MathCacheEntry* e = &g_math_cache[i];
+        if (e->valid && e->hash == h && e->len == len &&
+            e->base_px == base_logical_px && e->is_display == is_display &&
+            e->dpi == fc->dpi && e->zoom_pct == fc->zoom_pct &&
+            e->use_builtin == fc->use_builtin_math &&
+            memcmp(e->latex_copy, latex, len * sizeof(WCHAR)) == 0) {
+            e->lru_tick = ++g_math_lru_clock;
+            return e;
+        }
+        if (!e->valid) {
+            victim = i;
+            oldest = 0;
+        } else if (e->lru_tick < oldest) {
+            oldest = e->lru_tick;
+            victim = i;
+        }
+    }
+
+    slot = &g_math_cache[victim];
+    math_cache_free_slot(slot);
+    slot->latex_copy = xp_wcsdup_n(latex, len);
+    if (!slot->latex_copy) return NULL;
+
+    slot->hash        = h;
+    slot->len         = len;
+    slot->base_px     = base_logical_px;
+    slot->is_display  = is_display;
+    slot->dpi         = fc->dpi;
+    slot->zoom_pct    = fc->zoom_pct;
+    slot->use_builtin = fc->use_builtin_math;
+    slot->lru_tick    = ++g_math_lru_clock;
+    slot->mp.s        = slot->latex_copy;
+    slot->mp.len      = len;
+    slot->root        = parse_row(&slot->mp, NULL, 0, 0);
+    if (slot->root >= 0) {
+        layout_node(&slot->mp, slot->root, hdc, fc, base_logical_px, is_display);
+    }
+    slot->valid = 1;
+    return slot;
+}
+
+/* =========================================================================
  * Public API
  * ========================================================================= */
 void math_measure(HDC hdc, FontCache* fc, const WCHAR* latex, size_t len,
                   int base_logical_px, int is_display, MathMetrics* out) {
-    MathParser mp;
-    int root;
-    memset(&mp, 0, sizeof(mp));
+    const MathCacheEntry* e;
     out->width = 0; out->ascent = 0; out->descent = 0;
     if (!latex || len == 0) return;
 
-    mp.s = latex;
-    mp.len = len;
-    root = parse_row(&mp, NULL, 0, 0);
-    if (root >= 0) {
-        layout_node(&mp, root, hdc, fc, base_logical_px, is_display);
-        out->width   = mp.nodes[root].w;
-        out->ascent  = mp.nodes[root].ascent;
-        out->descent = mp.nodes[root].descent;
+    e = math_cache_get_or_build(hdc, fc, latex, len, base_logical_px, is_display);
+    if (e && e->root >= 0) {
+        out->width   = e->mp.nodes[e->root].w;
+        out->ascent  = e->mp.nodes[e->root].ascent;
+        out->descent = e->mp.nodes[e->root].descent;
     }
-    mp_free(&mp);
 }
 
 void math_draw(HDC hdc, FontCache* fc, const WCHAR* latex, size_t len,
                int x, int baseline_y, int base_logical_px, int is_display,
                COLORREF color) {
-    MathParser mp;
-    int root;
-    memset(&mp, 0, sizeof(mp));
+    const MathCacheEntry* e;
     if (!latex || len == 0) return;
 
-    mp.s = latex;
-    mp.len = len;
-    root = parse_row(&mp, NULL, 0, 0);
-    if (root >= 0) {
-        layout_node(&mp, root, hdc, fc, base_logical_px, is_display);
-        draw_node(&mp, root, hdc, fc, x, baseline_y, color);
+    e = math_cache_get_or_build(hdc, fc, latex, len, base_logical_px, is_display);
+    if (e && e->root >= 0) {
+        draw_node(&e->mp, e->root, hdc, fc, x, baseline_y, color);
     }
-    mp_free(&mp);
 }
