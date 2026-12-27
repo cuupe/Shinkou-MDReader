@@ -46,6 +46,7 @@ jobs:
           # Portable 32-bit package (Windows XP SP0/SP2/SP3 ~ Windows 11, 32-bit & 64-bit)
           Copy-Item dist\ShinkouMDReader.exe stage_x86\
           Copy-Item README.md stage_x86\
+          Copy-Item LICENSE stage_x86\
           Copy-Item third_party\fonts\LICENSE_STIX stage_x86\
           Copy-Item -Recurse dist\lang stage_x86\lang
           Copy-Item -Recurse dist\fonts stage_x86\fonts
@@ -54,6 +55,7 @@ jobs:
           # Portable 64-bit package (Windows XP x64 ~ Windows 11 x64)
           Copy-Item dist\ShinkouMDReader_x64.exe stage_x64\
           Copy-Item README.md stage_x64\
+          Copy-Item LICENSE stage_x64\
           Copy-Item third_party\fonts\LICENSE_STIX stage_x64\
           Copy-Item -Recurse dist\lang stage_x64\lang
           Copy-Item -Recurse dist\fonts stage_x64\fonts
