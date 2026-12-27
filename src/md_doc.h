@@ -35,6 +35,7 @@ typedef enum DocBlockType {
     BLK_PARAGRAPH = 0,
     BLK_HEADING,
     BLK_CODE,
+    BLK_DIAGRAM,
     BLK_HR,
     BLK_TABLE,
     BLK_MATH_DISPLAY,
@@ -83,6 +84,8 @@ typedef struct DocImage {
     HBITMAP  hbmp;
     int      width;
     int      height;
+    int      req_w;   /* optional HTML <img width="..."> */
+    int      req_h;   /* optional HTML <img height="..."> */
     uint8_t  attempted;
 } DocImage;
 
@@ -140,9 +143,14 @@ typedef struct DocBlock {
     /* Extra per-type payload */
     uint32_t     extra_off;  /* CODE: lang_off, TABLE: align_start, FM: fm_start */
     uint32_t     extra_len;  /* CODE: lang_len, TABLE: col_count,   FM: fm_count */
-    uint32_t     aux_start;  /* CODE: code_line_start, TABLE: table_row_start */
-    uint32_t     aux_count;  /* CODE: code_line_count, TABLE: table_row_count */
+    uint32_t     aux_start;  /* CODE/DIAGRAM: code_line_start, TABLE: table_row_start */
+    uint32_t     aux_count;  /* CODE/DIAGRAM: code_line_count, TABLE: table_row_count */
     uint8_t      syn_lang;
+    /* Diagram metadata (raw code always retained in code_lines + diag_src_off..len) */
+    uint32_t     diag_src_off;
+    uint32_t     diag_src_len;
+    uint8_t      diag_type;
+    uint8_t      diag_show_source;
 } DocBlock;
 
 typedef struct MdDoc {

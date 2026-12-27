@@ -14,9 +14,16 @@ static int match_wstr_ci(const WCHAR* s, size_t len, const char* lit) {
 
 static int word_in_list(const WCHAR* s, size_t len, const char* const* list, int ci) {
     int idx;
+    WCHAR c0;
+    if (len == 0) return 0;
+    c0 = ci ? xp_towlower(s[0]) : s[0];
     for (idx = 0; list[idx] != NULL; idx++) {
         const char* kw = list[idx];
-        size_t i = 0;
+        WCHAR k0 = (WCHAR)(unsigned char)kw[0];
+        size_t i;
+        if (ci && k0 >= L'A' && k0 <= L'Z') k0 = (WCHAR)(k0 + (L'a' - L'A'));
+        if (c0 != k0) continue; /* O(1) first-char reject skips ~94% of table! */
+        i = 1;
         while (i < len && kw[i]) {
             WCHAR a = ci ? xp_towlower(s[i]) : s[i];
             WCHAR b = (WCHAR)(unsigned char)kw[i];
@@ -44,27 +51,39 @@ SynLang syn_detect_lang(const WCHAR* lang, size_t len) {
         match_wstr_ci(lang, len, "go") || match_wstr_ci(lang, len, "golang") ||
         match_wstr_ci(lang, len, "rust") || match_wstr_ci(lang, len, "rs") ||
         match_wstr_ci(lang, len, "zig") || match_wstr_ci(lang, len, "swift") ||
-        match_wstr_ci(lang, len, "kotlin") || match_wstr_ci(lang, len, "objc")) {
+        match_wstr_ci(lang, len, "kotlin") || match_wstr_ci(lang, len, "kt") ||
+        match_wstr_ci(lang, len, "objc") || match_wstr_ci(lang, len, "php") ||
+        match_wstr_ci(lang, len, "glsl") || match_wstr_ci(lang, len, "hlsl") ||
+        match_wstr_ci(lang, len, "wgsl") || match_wstr_ci(lang, len, "asm") ||
+        match_wstr_ci(lang, len, "nasm") || match_wstr_ci(lang, len, "assembly")) {
         return SYN_LANG_C;
     }
     if (match_wstr_ci(lang, len, "js") || match_wstr_ci(lang, len, "javascript") ||
         match_wstr_ci(lang, len, "ts") || match_wstr_ci(lang, len, "typescript") ||
-        match_wstr_ci(lang, len, "jsx") || match_wstr_ci(lang, len, "tsx")) {
+        match_wstr_ci(lang, len, "jsx") || match_wstr_ci(lang, len, "tsx") ||
+        match_wstr_ci(lang, len, "vue") || match_wstr_ci(lang, len, "mjs")) {
         return SYN_LANG_JS;
     }
     if (match_wstr_ci(lang, len, "py") || match_wstr_ci(lang, len, "python") ||
         match_wstr_ci(lang, len, "py3") || match_wstr_ci(lang, len, "ruby") ||
-        match_wstr_ci(lang, len, "rb") || match_wstr_ci(lang, len, "lua")) {
+        match_wstr_ci(lang, len, "rb") || match_wstr_ci(lang, len, "lua") ||
+        match_wstr_ci(lang, len, "r") || match_wstr_ci(lang, len, "matlab") ||
+        match_wstr_ci(lang, len, "julia") || match_wstr_ci(lang, len, "jl")) {
         return SYN_LANG_PY;
     }
     if (match_wstr_ci(lang, len, "sh") || match_wstr_ci(lang, len, "bash") ||
         match_wstr_ci(lang, len, "zsh") || match_wstr_ci(lang, len, "shell") ||
         match_wstr_ci(lang, len, "ps1") || match_wstr_ci(lang, len, "powershell") ||
-        match_wstr_ci(lang, len, "bat") || match_wstr_ci(lang, len, "cmd")) {
+        match_wstr_ci(lang, len, "bat") || match_wstr_ci(lang, len, "batch") ||
+        match_wstr_ci(lang, len, "cmd") || match_wstr_ci(lang, len, "cmake") ||
+        match_wstr_ci(lang, len, "make") || match_wstr_ci(lang, len, "makefile") ||
+        match_wstr_ci(lang, len, "dockerfile") || match_wstr_ci(lang, len, "docker")) {
         return SYN_LANG_SH;
     }
     if (match_wstr_ci(lang, len, "sql") || match_wstr_ci(lang, len, "mysql") ||
-        match_wstr_ci(lang, len, "postgres") || match_wstr_ci(lang, len, "sqlite")) {
+        match_wstr_ci(lang, len, "postgres") || match_wstr_ci(lang, len, "postgresql") ||
+        match_wstr_ci(lang, len, "plsql") || match_wstr_ci(lang, len, "tsql") ||
+        match_wstr_ci(lang, len, "sqlite")) {
         return SYN_LANG_SQL;
     }
     if (match_wstr_ci(lang, len, "json") || match_wstr_ci(lang, len, "jsonc")) {

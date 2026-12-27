@@ -1,4 +1,5 @@
 #include "math_render.h"
+#include "diagram/diagram.h"
 
 /* =========================================================================
  * Lightweight 2D TeX Box-Model Math Parser, Layout & GDI Renderer
@@ -48,7 +49,13 @@ typedef enum AccentKind {
     ACC_TILDE,
     ACC_VEC,
     ACC_DOT,
-    ACC_DDOT
+    ACC_DDOT,
+    ACC_BOXED,
+    ACC_CANCEL,
+    ACC_OVERBRACE,
+    ACC_UNDERBRACE,
+    ACC_PHANTOM,
+    ACC_COLOR
 } AccentKind;
 
 typedef struct MathNode {
@@ -67,6 +74,7 @@ typedef struct MathNode {
     int          mat_cols;
 
     int*         children;
+    int          inline_children[4]; /* small-buffer opt: avoids HeapAlloc for ~85% of AST nodes */
     int          child_count;
     int          child_cap;
 
@@ -102,15 +110,22 @@ static int mp_alloc(MathParser* p, MathNodeType type) {
     if (p->node_count >= p->node_cap) {
         int ncap = p->node_cap ? p->node_cap * 2 : 64;
         MathNode* nn;
+        int k;
         if (ncap > MATH_MAX_NODES) ncap = MATH_MAX_NODES;
         nn = (MathNode*)xp_realloc(p->nodes, (size_t)ncap * sizeof(MathNode));
         if (!nn) return -1;
         p->nodes = nn;
         p->node_cap = ncap;
+        /* Rebind inline_children pointers cleanly after nodes array moves */
+        for (k = 0; k < p->node_count; k++) {
+            if (nn[k].child_cap <= 4) nn[k].children = nn[k].inline_children;
+        }
     }
     idx = p->node_count++;
     memset(&p->nodes[idx], 0, sizeof(MathNode));
-    p->nodes[idx].type = type;
+    p->nodes[idx].type      = type;
+    p->nodes[idx].children  = p->nodes[idx].inline_children;
+    p->nodes[idx].child_cap = 4;
     return idx;
 }
 
@@ -119,9 +134,16 @@ static void mp_add_child(MathParser* p, int parent_idx, int child_idx) {
     if (parent_idx < 0 || child_idx < 0) return;
     par = &p->nodes[parent_idx];
     if (par->child_count >= par->child_cap) {
-        int ncap = par->child_cap ? par->child_cap * 2 : 4;
-        int* nc = (int*)xp_realloc(par->children, (size_t)ncap * sizeof(int));
-        if (!nc) return;
+        int ncap = par->child_cap * 2;
+        int* nc;
+        if (par->child_cap <= 4) {
+            nc = (int*)xp_malloc((size_t)ncap * sizeof(int));
+            if (!nc) return;
+            memcpy(nc, par->inline_children, (size_t)par->child_count * sizeof(int));
+        } else {
+            nc = (int*)xp_realloc(par->children, (size_t)ncap * sizeof(int));
+            if (!nc) return;
+        }
         par->children = nc;
         par->child_cap = ncap;
     }
@@ -131,7 +153,9 @@ static void mp_add_child(MathParser* p, int parent_idx, int child_idx) {
 static void mp_free(MathParser* p) {
     int i;
     for (i = 0; i < p->node_count; i++) {
-        xp_free(p->nodes[i].children);
+        if (p->nodes[i].child_cap > 4) {
+            xp_free(p->nodes[i].children);
+        }
     }
     xp_free(p->nodes);
     p->nodes = NULL;
@@ -544,7 +568,7 @@ static int parse_command(MathParser* p) {
         return dn;
     }
 
-    /* Accents & Overlines */
+    /* Accents, Overlines, Boxed, Cancel, Braces & Phantom */
     {
         uint8_t acc = 0;
         if (match_cmd(p->s + cs, clen, "bar")) acc = ACC_BAR;
@@ -555,6 +579,11 @@ static int parse_command(MathParser* p) {
         else if (match_cmd(p->s + cs, clen, "vec") || match_cmd(p->s + cs, clen, "overrightarrow")) acc = ACC_VEC;
         else if (match_cmd(p->s + cs, clen, "dot")) acc = ACC_DOT;
         else if (match_cmd(p->s + cs, clen, "ddot")) acc = ACC_DDOT;
+        else if (match_cmd(p->s + cs, clen, "boxed")) acc = ACC_BOXED;
+        else if (match_cmd(p->s + cs, clen, "cancel") || match_cmd(p->s + cs, clen, "bcancel")) acc = ACC_CANCEL;
+        else if (match_cmd(p->s + cs, clen, "overbrace")) acc = ACC_OVERBRACE;
+        else if (match_cmd(p->s + cs, clen, "underbrace")) acc = ACC_UNDERBRACE;
+        else if (match_cmd(p->s + cs, clen, "phantom")) acc = ACC_PHANTOM;
         if (acc) {
             int inner = parse_group_or_atom(p);
             int an = mp_alloc(p, MN_ACCENT);
@@ -564,6 +593,67 @@ static int parse_command(MathParser* p) {
             }
             return an;
         }
+    }
+
+    /* \overset{top}{base} and \underset{bot}{base} */
+    if (match_cmd(p->s + cs, clen, "overset") || match_cmd(p->s + cs, clen, "underset")) {
+        int is_over = match_cmd(p->s + cs, clen, "overset");
+        int scr  = parse_group_or_atom(p);
+        int base = parse_group_or_atom(p);
+        int sn   = mp_alloc(p, MN_SCRIPTS);
+        if (sn >= 0) {
+            p->nodes[sn].flags = 2; /* force stacked limits */
+            mp_add_child(p, sn, base);
+            mp_add_child(p, sn, is_over ? mp_alloc(p, MN_EMPTY) : scr);
+            mp_add_child(p, sn, is_over ? scr : mp_alloc(p, MN_EMPTY));
+        }
+        return sn;
+    }
+
+    /* \textcolor{color}{expr} */
+    if (match_cmd(p->s + cs, clen, "textcolor")) {
+        const WCHAR* cp; size_t cl;
+        COLORREF col = RGB(201, 42, 42);
+        int inner, an;
+        read_brace_raw(p, &cp, &cl);
+        if (cp && cl > 0) diag_parse_color(cp, cl, &col);
+        inner = parse_group_or_atom(p);
+        an = mp_alloc(p, MN_ACCENT);
+        if (an >= 0) {
+            p->nodes[an].accent   = ACC_COLOR;
+            p->nodes[an].space_mu = (int)col;
+            mp_add_child(p, an, inner);
+        }
+        return an;
+    }
+
+    /* \tag{N} -> spaced (N) equation tag */
+    if (match_cmd(p->s + cs, clen, "tag")) {
+        const WCHAR* tp; size_t tl;
+        WCHAR buf[32];
+        int rn;
+        read_brace_raw(p, &tp, &tl);
+        xp_wcscpy_s(buf, 32, L"(");
+        if (tp && tl > 0) {
+            size_t c = tl < 28 ? tl : 28;
+            memcpy(buf + 1, tp, c * sizeof(WCHAR));
+            buf[1 + c] = 0;
+        }
+        xp_wcscat_s(buf, 32, L")");
+        rn = mp_alloc(p, MN_ROW);
+        if (rn >= 0) {
+            int sp = mp_alloc(p, MN_SPACE);
+            if (sp >= 0) { p->nodes[sp].space_mu = 36; mp_add_child(p, rn, sp); }
+            mp_add_child(p, rn, mp_make_atom(p, buf, xp_wcslen(buf), ATOM_ORD, MF_SANS));
+        }
+        return rn;
+    }
+
+    /* Layout hint directives consumed cleanly */
+    if (match_cmd(p->s + cs, clen, "displaystyle") || match_cmd(p->s + cs, clen, "textstyle") ||
+        match_cmd(p->s + cs, clen, "scriptstyle") || match_cmd(p->s + cs, clen, "limits") ||
+        match_cmd(p->s + cs, clen, "nolimits")) {
+        return mp_alloc(p, MN_EMPTY);
     }
 
     /* Text & Style commands */
@@ -606,7 +696,8 @@ static int parse_command(MathParser* p) {
             if (match_cmd(ep, el, "matrix"))  return parse_matrix_env(p, "matrix",  0, 0);
             if (match_cmd(ep, el, "aligned") || match_cmd(ep, el, "align") ||
                 match_cmd(ep, el, "align*") || match_cmd(ep, el, "gathered") ||
-                match_cmd(ep, el, "gather") || match_cmd(ep, el, "array")) {
+                match_cmd(ep, el, "gather") || match_cmd(ep, el, "split") ||
+                match_cmd(ep, el, "array")) {
                 /* Skip optional {ccc} alignment spec for array */
                 if (match_cmd(ep, el, "array")) {
                     const WCHAR* ap; size_t al;
@@ -842,6 +933,13 @@ static void layout_node(MathParser* p, int idx, HDC hdc, FontCache* fc, int logi
             eff_dev = font_scale_px(fc, eff_px);
             if (eff_dev < 8) eff_dev = 8;
             cf = math_get_font(fc, hdc, eff_px, n->flags);
+            if (!(n->flags & MF_ITALIC) && tlen > 0) {
+                int fw = cached_font_measure_fast(cf, txt, tlen);
+                if (fw >= 0) {
+                    sz.cx = fw;
+                    goto atom_measured;
+                }
+            }
             of = SelectObject(hdc, cf->hfont);
             /* Resolve missing italic glyphs ONCE during layout instead of every paint frame! */
             if (tlen == 1 && (n->flags & MF_ITALIC)) {
@@ -855,6 +953,7 @@ static void layout_node(MathParser* p, int idx, HDC hdc, FontCache* fc, int logi
             }
             if (tlen > 0) GetTextExtentPoint32W(hdc, txt, tlen, &sz);
             SelectObject(hdc, of);
+atom_measured:
 
             /* Tight visual ink bounds independent of OpenType internal leading */
             n->w = sz.cx + ((n->flags & MF_ITALIC) ? (eff_dev / 14 + 1) : 0);
@@ -973,7 +1072,8 @@ static void layout_node(MathParser* p, int idx, HDC hdc, FontCache* fc, int logi
             if (has_sup) layout_node(p, sup_i, hdc, fc, scr_px, 0);
 
             bn = (base_i >= 0) ? &p->nodes[base_i] : NULL;
-            if (is_display && bn && bn->type == MN_ATOM && (bn->flags & MF_BIGOP)) {
+            if (n->flags == 2 || (is_display && bn && bn->type == MN_ATOM && (bn->flags & MF_BIGOP)) ||
+                (bn && bn->type == MN_ACCENT && (bn->accent == ACC_OVERBRACE || bn->accent == ACC_UNDERBRACE))) {
                 stacked_limits = 1;
             }
             n->flags = (uint8_t)stacked_limits;
@@ -1050,12 +1150,27 @@ static void layout_node(MathParser* p, int idx, HDC hdc, FontCache* fc, int logi
 
         case MN_ACCENT: {
             int in_i = (n->child_count > 0) ? n->children[0] : -1;
-            int pad = font_scale_px(fc, (n->accent == ACC_HAT || n->accent == ACC_VEC || n->accent == ACC_TILDE) ? 5 : 4);
+            int pad = font_scale_px(fc, (n->accent == ACC_HAT || n->accent == ACC_VEC || n->accent == ACC_TILDE ||
+                                         n->accent == ACC_OVERBRACE || n->accent == ACC_UNDERBRACE) ? 6 : 4);
             layout_node(p, in_i, hdc, fc, logical_px, is_display);
-            n->w       = (in_i >= 0) ? p->nodes[in_i].w : 0;
-            n->ascent  = ((in_i >= 0) ? p->nodes[in_i].ascent : base_a) + (n->accent == ACC_UNDERLINE ? 0 : pad);
-            n->descent = ((in_i >= 0) ? p->nodes[in_i].descent : 0) + (n->accent == ACC_UNDERLINE ? pad : 0);
-            n->aux_h   = pad;
+            if (n->accent == ACC_BOXED) {
+                int bx = font_scale_px(fc, 4);
+                n->w       = ((in_i >= 0) ? p->nodes[in_i].w : 0) + bx * 2;
+                n->ascent  = ((in_i >= 0) ? p->nodes[in_i].ascent : base_a) + bx;
+                n->descent = ((in_i >= 0) ? p->nodes[in_i].descent : base_d) + bx;
+                n->aux_h   = bx;
+            } else if (n->accent == ACC_PHANTOM || n->accent == ACC_COLOR || n->accent == ACC_CANCEL) {
+                n->w       = (in_i >= 0) ? p->nodes[in_i].w : 0;
+                n->ascent  = (in_i >= 0) ? p->nodes[in_i].ascent : base_a;
+                n->descent = (in_i >= 0) ? p->nodes[in_i].descent : base_d;
+                n->aux_h   = 0;
+            } else {
+                int is_under = (n->accent == ACC_UNDERLINE || n->accent == ACC_UNDERBRACE);
+                n->w       = (in_i >= 0) ? p->nodes[in_i].w : 0;
+                n->ascent  = ((in_i >= 0) ? p->nodes[in_i].ascent : base_a) + (is_under ? 0 : pad);
+                n->descent = ((in_i >= 0) ? p->nodes[in_i].descent : 0) + (is_under ? pad : 0);
+                n->aux_h   = pad;
+            }
             break;
         }
 
@@ -1203,8 +1318,35 @@ static void draw_delim_vec(HDC hdc, WCHAR ch, int x, int y_top, int y_bot, int w
     if (pen) DeleteObject(pen);
 }
 
-static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
+typedef struct MathDrawCtx {
+    HDC        hdc;
+    FontCache* fc;
+    HFONT      cur_hf;
+    HGDIOBJ    saved_hf;
+    COLORREF   cur_col;
+    int        has_col;
+} MathDrawCtx;
+
+static void mdc_use_font(MathDrawCtx* ctx, HFONT hf) {
+    if (ctx->cur_hf != hf) {
+        HGDIOBJ prev = SelectObject(ctx->hdc, hf);
+        if (!ctx->saved_hf) ctx->saved_hf = prev;
+        ctx->cur_hf = hf;
+    }
+}
+
+static void mdc_use_color(MathDrawCtx* ctx, COLORREF col) {
+    if (!ctx->has_col || ctx->cur_col != col) {
+        SetTextColor(ctx->hdc, col);
+        ctx->cur_col = col;
+        ctx->has_col = 1;
+    }
+}
+
+static void draw_node(const MathParser* p, int idx, MathDrawCtx* ctx,
                       int x, int baseline_y, COLORREF col) {
+    HDC hdc = ctx->hdc;
+    FontCache* fc = ctx->fc;
     const MathNode* n;
     if (idx < 0) return;
     n = &p->nodes[idx];
@@ -1218,13 +1360,12 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             const CachedFont* cf = math_get_font(fc, hdc, n->font_px, n->flags);
             const WCHAR* txt = n->ext_text ? n->ext_text : n->text;
             int tlen = n->ext_text ? (int)n->ext_len : (int)n->text_len;
-            HGDIOBJ of = SelectObject(hdc, cf->hfont);
             int ty = ((n->flags & (MF_BIGOP | MF_INTOP)) && tlen == 1)
                 ? (baseline_y + n->aux_y)
                 : (baseline_y - cf->tm_ascent);
-            SetTextColor(hdc, col);
+            mdc_use_font(ctx, cf->hfont);
+            mdc_use_color(ctx, col);
             if (tlen > 0) ExtTextOutW(hdc, x, ty, 0, NULL, txt, (UINT)tlen, NULL);
-            SelectObject(hdc, of);
             break;
         }
 
@@ -1232,7 +1373,7 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             int i;
             for (i = 0; i < n->child_count; i++) {
                 int ci = n->children[i];
-                draw_node(p, ci, hdc, fc, x + p->nodes[ci].pos_x, baseline_y, col);
+                draw_node(p, ci, ctx, x + p->nodes[ci].pos_x, baseline_y, col);
             }
             break;
         }
@@ -1259,13 +1400,13 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
                 const MathNode* num = &p->nodes[num_i];
                 int nx = bar_x + (bw - num->w) / 2;
                 int ny = bar_y - gap - num->descent;
-                draw_node(p, num_i, hdc, fc, nx, ny, col);
+                draw_node(p, num_i, ctx, nx, ny, col);
             }
             if (den_i >= 0) {
                 const MathNode* den = &p->nodes[den_i];
                 int dx = bar_x + (bw - den->w) / 2;
                 int dy = bar_y + gap + den->ascent + 1;
-                draw_node(p, den_i, hdc, fc, dx, dy, col);
+                draw_node(p, den_i, ctx, dx, dy, col);
             }
             break;
         }
@@ -1306,10 +1447,10 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
                 int ix = x + hook_w - font_scale_px(fc, 7) - ixn->w;
                 int iy = top_y + (bot_y - top_y) * 44 / 100;
                 if (ix < x) ix = x;
-                draw_node(p, idx_i, hdc, fc, ix, iy, col);
+                draw_node(p, idx_i, ctx, ix, iy, col);
             }
             if (rad_i >= 0) {
-                draw_node(p, rad_i, hdc, fc, x + hook_w, baseline_y, col);
+                draw_node(p, rad_i, ctx, x + hook_w, baseline_y, col);
             }
             break;
         }
@@ -1326,22 +1467,22 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
                 /* Display stacked limits directly above and below big operator */
                 int cx = x + n->w / 2;
                 int gap = n->aux_h;
-                if (bn) draw_node(p, base_i, hdc, fc, cx - bn->w / 2, baseline_y, col);
+                if (bn) draw_node(p, base_i, ctx, cx - bn->w / 2, baseline_y, col);
                 if (has_sup) {
                     const MathNode* pn = &p->nodes[sup_i];
                     int py = baseline_y - (bn ? bn->ascent : 0) - gap - pn->descent;
-                    draw_node(p, sup_i, hdc, fc, cx - pn->w / 2, py, col);
+                    draw_node(p, sup_i, ctx, cx - pn->w / 2, py, col);
                 }
                 if (has_sub) {
                     const MathNode* sn = &p->nodes[sub_i];
                     int sy = baseline_y + (bn ? bn->descent : 0) + gap + sn->ascent;
-                    draw_node(p, sub_i, hdc, fc, cx - sn->w / 2, sy, col);
+                    draw_node(p, sub_i, ctx, cx - sn->w / 2, sy, col);
                 }
             } else {
                 int sx = x + (bn ? bn->w : 0) + font_scale_px(fc, 1);
-                if (bn) draw_node(p, base_i, hdc, fc, x, baseline_y, col);
-                if (has_sup) draw_node(p, sup_i, hdc, fc, sx, baseline_y - n->aux_x, col);
-                if (has_sub) draw_node(p, sub_i, hdc, fc, sx, baseline_y + n->aux_y, col);
+                if (bn) draw_node(p, base_i, ctx, x, baseline_y, col);
+                if (has_sup) draw_node(p, sup_i, ctx, sx, baseline_y - n->aux_x, col);
+                if (has_sub) draw_node(p, sub_i, ctx, sx, baseline_y + n->aux_y, col);
             }
             break;
         }
@@ -1352,7 +1493,7 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             int bot_y = baseline_y + n->descent - 1;
             int in_w  = (in_i >= 0) ? p->nodes[in_i].w : 0;
             if (n->delim_l) draw_delim_vec(hdc, n->delim_l, x, top_y, bot_y, n->aux_x, col);
-            if (in_i >= 0)  draw_node(p, in_i, hdc, fc, x + n->aux_x + font_scale_px(fc, 1), baseline_y, col);
+            if (in_i >= 0)  draw_node(p, in_i, ctx, x + n->aux_x + font_scale_px(fc, 1), baseline_y, col);
             if (n->delim_r) draw_delim_vec(hdc, n->delim_r, x + n->aux_x + in_w + font_scale_px(fc, 2), top_y, bot_y, n->aux_w, col);
             break;
         }
@@ -1363,7 +1504,26 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
             int w = n->w;
             HGDIOBJ op;
 
-            if (in_i >= 0) draw_node(p, in_i, hdc, fc, x, baseline_y, col);
+            if (n->accent == ACC_PHANTOM) break;
+            if (n->accent == ACC_COLOR) {
+                if (in_i >= 0) draw_node(p, in_i, ctx, x, baseline_y, (COLORREF)n->space_mu);
+                break;
+            }
+            if (n->accent == ACC_BOXED) {
+                int bx = n->aux_h;
+                int top_y = baseline_y - n->ascent;
+                int bot_y = baseline_y + n->descent;
+                HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                if (in_i >= 0) draw_node(p, in_i, ctx, x + bx, baseline_y, col);
+                op = SelectObject(hdc, GetStockObject(DC_PEN));
+                SetDCPenColor(hdc, col);
+                Rectangle(hdc, x, top_y, x + w, bot_y);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                break;
+            }
+
+            if (in_i >= 0) draw_node(p, in_i, ctx, x, baseline_y, col);
 
             op = SelectObject(hdc, GetStockObject(DC_PEN));
             SetDCPenColor(hdc, col);
@@ -1374,6 +1534,24 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
                 int uy = baseline_y + n->descent - 2;
                 MoveToEx(hdc, x, uy, NULL);
                 LineTo(hdc, x + w, uy);
+            } else if (n->accent == ACC_CANCEL) {
+                MoveToEx(hdc, x - 1, baseline_y + n->descent - 1, NULL);
+                LineTo(hdc, x + w + 1, baseline_y - n->ascent + 1);
+            } else if (n->accent == ACC_OVERBRACE) {
+                int cx = x + w / 2;
+                POINT pts[5] = {
+                    { x, y_bar + 4 }, { x + 3, y_bar + 2 }, { cx, y_bar },
+                    { x + w - 3, y_bar + 2 }, { x + w, y_bar + 4 }
+                };
+                Polyline(hdc, pts, 5);
+            } else if (n->accent == ACC_UNDERBRACE) {
+                int cx = x + w / 2;
+                int uy = baseline_y + n->descent - 1;
+                POINT pts[5] = {
+                    { x, uy - 4 }, { x + 3, uy - 2 }, { cx, uy },
+                    { x + w - 3, uy - 2 }, { x + w, uy - 4 }
+                };
+                Polyline(hdc, pts, 5);
             } else if (n->accent == ACC_HAT) {
                 int cx = x + w / 2;
                 int span = (w > 12) ? (w / 2) : 5;
@@ -1449,7 +1627,7 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
                         /* Left-align in cases, center in matrices */
                         int cell_x = (n->delim_l == L'{' && n->delim_r == 0)
                             ? cx : (cx + (col_w[c] - cn->w) / 2);
-                        draw_node(p, n->children[k], hdc, fc, cell_x, row_bl, col);
+                        draw_node(p, n->children[k], ctx, cell_x, row_bl, col);
                     }
                     cx += col_w[c] + col_gap;
                 }
@@ -1465,9 +1643,11 @@ static void draw_node(const MathParser* p, int idx, HDC hdc, FontCache* fc,
 }
 
 /* =========================================================================
- * 64-Entry Laid-Out Math AST Cache (Zero Parse/Layout/Alloc on Scroll!)
+ * 256-Entry (64-Set x 4-Way) Set-Associative Math AST Cache (O(1) 4-Probe!)
  * ========================================================================= */
-#define MATH_CACHE_SLOTS 64
+#define MATH_CACHE_SETS  64
+#define MATH_CACHE_WAYS  4
+#define MATH_CACHE_SLOTS (MATH_CACHE_SETS * MATH_CACHE_WAYS)
 
 typedef struct MathCacheEntry {
     uint32_t   hash;
@@ -1494,6 +1674,12 @@ static uint32_t math_fnv1a(const WCHAR* s, size_t len) {
         h ^= (uint32_t)s[i];
         h *= 16777619u;
     }
+    /* Murmur3 finalizer avalanche: prevents suffix-correlated set collisions */
+    h ^= h >> 16;
+    h *= 0x85EBCA6Bu;
+    h ^= h >> 13;
+    h *= 0xC2B2AE35u;
+    h ^= h >> 16;
     return h;
 }
 
@@ -1517,12 +1703,14 @@ static const MathCacheEntry* math_cache_get_or_build(HDC hdc, FontCache* fc,
                                                      const WCHAR* latex, size_t len,
                                                      int base_logical_px, int is_display) {
     uint32_t h = math_fnv1a(latex, len);
-    int i, victim = 0;
+    int base = (int)(((h ^ (uint32_t)base_logical_px ^ ((uint32_t)is_display << 5)) & (MATH_CACHE_SETS - 1)) * MATH_CACHE_WAYS);
+    int w, victim = base;
     uint32_t oldest = 0xFFFFFFFFu;
     MathCacheEntry* slot;
 
-    for (i = 0; i < MATH_CACHE_SLOTS; i++) {
-        MathCacheEntry* e = &g_math_cache[i];
+    for (w = 0; w < MATH_CACHE_WAYS; w++) {
+        int idx = base + w;
+        MathCacheEntry* e = &g_math_cache[idx];
         if (e->valid && e->hash == h && e->len == len &&
             e->base_px == base_logical_px && e->is_display == is_display &&
             e->dpi == fc->dpi && e->zoom_pct == fc->zoom_pct &&
@@ -1532,11 +1720,11 @@ static const MathCacheEntry* math_cache_get_or_build(HDC hdc, FontCache* fc,
             return e;
         }
         if (!e->valid) {
-            victim = i;
+            victim = idx;
             oldest = 0;
         } else if (e->lru_tick < oldest) {
             oldest = e->lru_tick;
-            victim = i;
+            victim = idx;
         }
     }
 
@@ -1588,6 +1776,14 @@ void math_draw(HDC hdc, FontCache* fc, const WCHAR* latex, size_t len,
 
     e = math_cache_get_or_build(hdc, fc, latex, len, base_logical_px, is_display);
     if (e && e->root >= 0) {
-        draw_node(&e->mp, e->root, hdc, fc, x, baseline_y, color);
+        MathDrawCtx ctx;
+        ctx.hdc      = hdc;
+        ctx.fc       = fc;
+        ctx.cur_hf   = NULL;
+        ctx.saved_hf = NULL;
+        ctx.cur_col  = 0;
+        ctx.has_col  = 0;
+        draw_node(&e->mp, e->root, &ctx, x, baseline_y, color);
+        if (ctx.saved_hf) SelectObject(hdc, ctx.saved_hf);
     }
 }

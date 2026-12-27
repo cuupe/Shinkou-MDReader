@@ -7,6 +7,9 @@
 #include "i18n.h"
 #include "config.h"
 #include "demo_md.h"
+#include "diagram/diagram.h"
+#include "viewer.h"
+#include "print.h"
 
 #include <commdlg.h>
 #include <shellapi.h>
@@ -75,6 +78,7 @@ enum {
     IDM_FILE_SAVE_AS,
     IDM_FILE_RELOAD,
     IDM_FILE_EXPORT_HTML,
+    IDM_FILE_PRINT,
     IDM_FILE_AUTORELOAD,
     IDM_FILE_DEMO,
     IDM_FILE_EXIT,
@@ -189,6 +193,7 @@ enum {
     IDM_ANNO_CLEAR_ALL,
     IDM_ANNO_SAVE_NOTE,
     IDM_ANNO_IMPORT_NOTE,
+    IDM_ANNO_EXPORT_NOTES,
 
     /* Context-menu 1-click direct apply & eyedropper target assignment */
     IDM_CTX_FIND_SEL = 1701,
@@ -212,6 +217,15 @@ enum {
     IDM_EYEDROP_SET_FG,
     IDM_EYEDROP_SET_BG,
     IDM_EYEDROP_COPY_HEX,
+    IDM_CTX_DIAG_TOGGLE_SRC,
+    IDM_CTX_DIAG_VIEWER,
+    IDM_CTX_DIAG_COPY_SRC,
+    IDM_CTX_DIAG_COPY_IMG,
+    IDM_CTX_DIAG_EXPORT_SVG,
+    IDM_CTX_DIAG_EXPORT_PNG,
+    IDM_CTX_IMG_VIEWER,
+    IDM_CTX_IMG_COPY,
+    IDM_CTX_IMG_SAVE_AS,
 
     IDC_FIND_EDIT = 2001,
     IDC_FIND_PREV,
@@ -283,6 +297,7 @@ typedef struct AppState {
     int           is_dirty;
     int           syncing_editor;
     XpEncoding    encoding;
+    int           has_crlf;
     char*         raw_utf8;
     size_t        raw_len;
     FILETIME      file_mtime;
@@ -328,8 +343,12 @@ typedef struct AppState {
     int32_t       hover_link_idx;
     int32_t       hover_copy_blk;
     int32_t       copied_blk;
+    int32_t       hover_diag_blk;
+    int           hover_diag_btn;
     int32_t       ctx_link_idx;
     int32_t       ctx_code_blk;
+    int32_t       ctx_diag_blk;
+    int32_t       ctx_img_idx;
     int           ctx_flat_valid;
     uint32_t      ctx_flat_pos;
     POINT         down_pt;
@@ -375,6 +394,7 @@ static void update_menu_checks(AppState* app);
 static void sync_editor_from_buffer(AppState* app);
 static int  sync_buffer_from_editor(AppState* app);
 static int  save_current_file(AppState* app, int force_dialog);
+static int  save_mdnote_dialog(AppState* app);
 static void save_app_config(AppState* app);
 
 static void invalidate_doc_full(AppState* app) {
@@ -908,6 +928,7 @@ static HMENU create_main_menu(AppState* app) {
     menu_add_sep(app, mf);
     menu_add_item(app, mf, IDM_FILE_RELOAD,      i18n_get(STR_FILE_RELOAD), 0, NULL);
     menu_add_item(app, mf, IDM_FILE_EXPORT_HTML, i18n_get(STR_FILE_EXPORT_HTML), 0, NULL);
+    menu_add_item(app, mf, IDM_FILE_PRINT,       i18n_get(STR_FILE_PRINT), 0, NULL);
     menu_add_item(app, mf, IDM_FILE_AUTORELOAD,  i18n_get(STR_FILE_AUTORELOAD), 0, NULL);
     menu_add_item(app, mf, IDM_FILE_DEMO,        i18n_get(STR_FILE_DEMO), 0, NULL);
     menu_add_sep(app, mf);
@@ -1039,6 +1060,7 @@ static HMENU create_main_menu(AppState* app) {
     menu_add_sep(app, ma);
     menu_add_item(app, ma, IDM_ANNO_SAVE_NOTE,      i18n_get(STR_ANNO_SAVE_NOTE), 0, NULL);
     menu_add_item(app, ma, IDM_ANNO_IMPORT_NOTE,    i18n_get(STR_ANNO_IMPORT_NOTE), 0, NULL);
+    menu_add_item(app, ma, IDM_ANNO_EXPORT_NOTES,   i18n_get(STR_ANNO_EXPORT_NOTES), 0, NULL);
 
     menu_add_item(app, mn, IDM_NAV_BACK,         i18n_get(STR_NAV_BACK), 0, NULL);
     menu_add_item(app, mn, IDM_NAV_FORWARD,      i18n_get(STR_NAV_FORWARD), 0, NULL);
@@ -1306,11 +1328,15 @@ static void relayout_document(AppState* app, int force) {
         app->wide_mode != app->layout_wide_mode) {
         HDC hdc = GetDC(app->hwnd_doc);
         if (hdc) {
+            diagram_set_default_theme(theme_get(app->theme_id));
             layout_build(&app->layout, app->doc, hdc, &app->fc, view_w, app->wide_mode);
             ReleaseDC(app->hwnd_doc, hdc);
         }
         app->layout_valid     = 1;
         app->layout_wide_mode = app->wide_mode;
+        if (app->layout.flat_text.data && app->layout.flat_text.len > 0) {
+            anno_relocate_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
+        }
         app->last_active_toc  = layout_active_toc_index(&app->layout, app->doc, app->scroll_y);
         if (app->show_find && app->find_query[0]) {
             run_find_query(app, 0);
@@ -1460,45 +1486,60 @@ static void arrange_children(AppState* app) {
  * Editor <-> Buffer Synchronization & File Save/New/Open
  * ========================================================================= */
 static void sync_editor_from_buffer(AppState* app) {
-    XpWBuf wb;
-    size_t wlen = 0, i;
+    size_t wlen = 0, i, extra = 0, out_n = 0;
     WCHAR* wide;
+    WCHAR* out;
     if (!app->hwnd_editor) return;
 
     wide = xp_utf8_to_wide(app->raw_utf8 ? app->raw_utf8 : "", app->raw_len, &wlen);
-    xp_wbuf_init(&wb);
-    /* Normalize LF -> CRLF for Win32 EDIT control */
+    if (!wide) return;
+    /* Single pre-scan + exact one-shot allocation for LF -> CRLF normalization */
     for (i = 0; i < wlen; i++) {
         if (wide[i] == L'\r') {
-            xp_wbuf_append_ch(&wb, L'\r');
-            if (i + 1 < wlen && wide[i + 1] == L'\n') {
-                xp_wbuf_append_ch(&wb, L'\n');
-                i++;
-            } else {
-                xp_wbuf_append_ch(&wb, L'\n');
-            }
+            if (!(i + 1 < wlen && wide[i + 1] == L'\n')) extra++;
         } else if (wide[i] == L'\n') {
-            xp_wbuf_append_ch(&wb, L'\r');
-            xp_wbuf_append_ch(&wb, L'\n');
-        } else {
-            xp_wbuf_append_ch(&wb, wide[i]);
+            if (i == 0 || wide[i - 1] != L'\r') extra++;
         }
     }
-    xp_free(wide);
+    if (extra == 0) {
+        out = wide;
+    } else {
+        out = (WCHAR*)xp_malloc((wlen + extra + 1) * sizeof(WCHAR));
+        if (out) {
+            for (i = 0; i < wlen; i++) {
+                WCHAR c = wide[i];
+                if (c == L'\r') {
+                    out[out_n++] = L'\r';
+                    if (i + 1 < wlen && wide[i + 1] == L'\n') {
+                        out[out_n++] = L'\n';
+                        i++;
+                    } else {
+                        out[out_n++] = L'\n';
+                    }
+                } else if (c == L'\n') {
+                    out[out_n++] = L'\r';
+                    out[out_n++] = L'\n';
+                } else {
+                    out[out_n++] = c;
+                }
+            }
+            out[out_n] = 0;
+        }
+        xp_free(wide);
+        if (!out) return;
+    }
 
     app->syncing_editor = 1;
-    SetWindowTextW(app->hwnd_editor, wb.data ? wb.data : L"");
+    SetWindowTextW(app->hwnd_editor, out);
     SendMessageW(app->hwnd_editor, EM_SETMODIFY, FALSE, 0);
     app->syncing_editor = 0;
-    xp_wbuf_free(&wb);
+    xp_free(out);
 }
 
 static int sync_buffer_from_editor(AppState* app) {
-    int wlen;
+    int wlen, i;
+    size_t out_n = 0, ulen = 0;
     WCHAR* wbuf;
-    XpWBuf norm;
-    int i;
-    size_t ulen = 0;
     char* u8;
 
     if (!app->hwnd_editor || app->is_demo) return 0;
@@ -1507,16 +1548,15 @@ static int sync_buffer_from_editor(AppState* app) {
     if (!wbuf) return 0;
     GetWindowTextW(app->hwnd_editor, wbuf, wlen + 1);
 
-    /* Normalize CRLF -> LF for clean UTF-8 markdown */
-    xp_wbuf_init(&norm);
+    /* In-place CRLF -> LF compaction (zero secondary buffer or per-char realloc!) */
     for (i = 0; i < wlen; i++) {
         if (wbuf[i] == L'\r' && i + 1 < wlen && wbuf[i + 1] == L'\n') continue;
-        xp_wbuf_append_ch(&norm, wbuf[i]);
+        wbuf[out_n++] = wbuf[i];
     }
-    xp_free(wbuf);
+    wbuf[out_n] = 0;
 
-    u8 = xp_wide_to_utf8(norm.data ? norm.data : L"", norm.len, &ulen);
-    xp_wbuf_free(&norm);
+    u8 = xp_wide_to_utf8(wbuf, out_n, &ulen);
+    xp_free(wbuf);
     if (!u8) return 0;
 
     xp_free(app->raw_utf8);
@@ -1546,7 +1586,11 @@ static int save_current_file(AppState* app, int force_dialog) {
         return 0;
     }
     if (app->edit_mode != MODE_READ) {
-        sync_buffer_from_editor(app);
+        if (!sync_buffer_from_editor(app)) {
+            MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_SAVE_FAIL),
+                        i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+            return 0;
+        }
     }
     target[0] = 0;
     if (!force_dialog && !app->is_demo && app->file_path[0]) {
@@ -1566,7 +1610,8 @@ static int save_current_file(AppState* app, int force_dialog) {
         if (!GetSaveFileNameW(&ofn)) return 0;
     }
 
-    if (!xp_write_file_bytes(target, app->raw_utf8 ? app->raw_utf8 : "", app->raw_len)) {
+    if (!xp_write_file_encoded(target, app->raw_utf8 ? app->raw_utf8 : "", app->raw_len,
+                               app->encoding, app->has_crlf)) {
         WCHAR msg[MAX_PATH + 64];
         xp_wcscpy_s(msg, MAX_PATH + 64, i18n_get(STR_MSG_SAVE_FAIL));
         xp_wcscat_s(msg, MAX_PATH + 64, target);
@@ -1577,7 +1622,6 @@ static int save_current_file(AppState* app, int force_dialog) {
     xp_wcscpy_s(app->file_path, MAX_PATH, target);
     app->is_demo  = 0;
     app->is_dirty = 0;
-    app->encoding = XP_ENC_UTF8;
     if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETMODIFY, FALSE, 0);
     record_file_stamp(app);
     /* Update bound document hash without modifying .md or wiping live annotations */
@@ -1588,14 +1632,21 @@ static int save_current_file(AppState* app, int force_dialog) {
     return 1;
 }
 
-/* Returns 1 to proceed, 0 to cancel */
+/* Returns 1 to proceed, 0 to cancel. Independently guards unsaved Markdown edits AND unsaved .mdnote annotations! */
 static int confirm_discard_unsaved(AppState* app) {
     int res;
-    if (app->is_demo || !app->is_dirty) return 1;
-    res = MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_UNSAVED_PROMPT),
-                      i18n_get(STR_APP_NAME), MB_ICONQUESTION | MB_YESNOCANCEL);
-    if (res == IDCANCEL) return 0;
-    if (res == IDYES) return save_current_file(app, 0);
+    if (!app->is_demo && app->is_dirty) {
+        res = MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_UNSAVED_PROMPT),
+                          i18n_get(STR_APP_NAME), MB_ICONQUESTION | MB_YESNOCANCEL);
+        if (res == IDCANCEL) return 0;
+        if (res == IDYES && !save_current_file(app, 0)) return 0;
+    }
+    if (anno_has_unsaved(&app->anno)) {
+        res = MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_UNSAVED_ANNO_PROMPT),
+                          i18n_get(STR_APP_NAME), MB_ICONQUESTION | MB_YESNOCANCEL);
+        if (res == IDCANCEL) return 0;
+        if (res == IDYES && !save_mdnote_dialog(app)) return 0;
+    }
     return 1;
 }
 
@@ -1639,6 +1690,8 @@ static void parse_current_buffer(AppState* app, int keep_scroll) {
     app->hover_link_idx = -1;
     app->hover_copy_blk = -1;
     app->copied_blk = -1;
+    app->hover_diag_blk = -1;
+    app->hover_diag_btn = DIAG_BTN_NONE;
     if (!keep_scroll) app->side_scroll_y = 0;
     app->scroll_y = old_scroll;
 
@@ -1660,6 +1713,7 @@ static int new_document(AppState* app) {
     app->is_demo  = 0;
     app->is_dirty = 0;
     app->encoding = XP_ENC_UTF8;
+    app->has_crlf = 0;
     if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETREADONLY, FALSE, 0);
     anno_bind_document(&app->anno, app->raw_utf8, app->raw_len, i18n_get(STR_UNTITLED), 1);
     record_file_stamp(app);
@@ -1683,6 +1737,7 @@ static int load_demo(AppState* app, int record_hist) {
     app->is_demo  = 1;
     app->is_dirty = 0;
     app->encoding = XP_ENC_UTF8;
+    app->has_crlf = 0;
     was_editing = (app->edit_mode != MODE_READ);
     app->edit_mode = MODE_READ;
     if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETREADONLY, TRUE, 0);
@@ -1720,13 +1775,17 @@ static int load_file(AppState* app, const WCHAR* path, int keep_scroll, int reco
     app->raw_utf8 = data;
     app->raw_len  = len;
     app->encoding = enc;
+    app->has_crlf = xp_detect_crlf(data, len);
     app->is_demo  = 0;
     app->is_dirty = 0;
     xp_wcscpy_s(app->file_path, MAX_PATH, path);
     if (app->hwnd_editor) SendMessageW(app->hwnd_editor, EM_SETREADONLY, FALSE, 0);
     anno_bind_document(&app->anno, app->raw_utf8, app->raw_len, path, switching_doc);
     record_file_stamp(app);
-    sync_editor_from_buffer(app);
+    /* Lazy editor sync: skip pushing huge buffers into hidden Win32 EDIT control while in Read Mode */
+    if (app->edit_mode != MODE_READ) {
+        sync_editor_from_buffer(app);
+    }
     parse_current_buffer(app, keep_scroll);
     save_app_config(app);
     return 1;
@@ -1740,6 +1799,10 @@ static void set_edit_mode(AppState* app, EditMode mode) {
     }
     if (app->edit_mode == mode) return;
     if (app->edit_mode != MODE_READ && mode == MODE_READ) {
+        KillTimer(app->hwnd_main, TIMER_PREVIEW);
+        sync_buffer_from_editor(app);
+        parse_current_buffer(app, 1);
+    } else if (app->edit_mode == MODE_EDIT && mode == MODE_SPLIT) {
         KillTimer(app->hwnd_main, TIMER_PREVIEW);
         sync_buffer_from_editor(app);
         parse_current_buffer(app, 1);
@@ -1818,7 +1881,7 @@ static void export_html_dialog(AppState* app) {
         html = md_doc_export_html(app->doc, app->file_path[0] ? app->file_path : i18n_get(STR_APP_NAME),
                                   (int)app->theme_id, &hlen);
         if (html) {
-            if (xp_write_file_bytes(buf, html, hlen)) {
+            if (xp_write_file_atomic(buf, html, hlen)) {
                 MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_HTML_OK), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
             } else {
                 MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_HTML_FAIL), i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
@@ -1868,6 +1931,200 @@ static void export_lang_template_dialog(AppState* app) {
             MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_LANG_EXPORTED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
         }
     }
+}
+
+static void get_doc_theme(const AppState* app, Theme* out);
+
+static void diag_open_viewer_block(AppState* app, uint32_t blk_idx) {
+    Theme doc_th;
+    const DocBlock* db;
+    const WCHAR* lang_s;
+    const WCHAR* src_s;
+    if (!app->doc || blk_idx >= app->doc->block_count) return;
+    db = &app->doc->blocks[blk_idx];
+    if (db->type != BLK_DIAGRAM) return;
+    lang_s = db->extra_len > 0 ? (app->doc->pool.data + db->extra_off) : L"mermaid";
+    src_s  = db->diag_src_len > 0 ? (app->doc->pool.data + db->diag_src_off) : L"";
+    get_doc_theme(app, &doc_th);
+    viewer_open_diagram(app->hwnd_main, app->hinst, lang_s, db->extra_len, src_s, db->diag_src_len, &doc_th, app->dpi);
+}
+
+static void diag_copy_image_block(AppState* app, uint32_t blk_idx) {
+    Theme doc_th;
+    DiagTheme dth;
+    const DocBlock* db;
+    const WCHAR* lang_s;
+    const WCHAR* src_s;
+    HDC hdc;
+    const DiagScene* sc;
+    int bw = 0, bh = 0;
+    HBITMAP bmp;
+    if (!app->doc || blk_idx >= app->doc->block_count) return;
+    db = &app->doc->blocks[blk_idx];
+    if (db->type != BLK_DIAGRAM) return;
+    lang_s = db->extra_len > 0 ? (app->doc->pool.data + db->extra_off) : L"mermaid";
+    src_s  = db->diag_src_len > 0 ? (app->doc->pool.data + db->diag_src_off) : L"";
+    get_doc_theme(app, &doc_th);
+    diagram_theme_from_app(&dth, &doc_th);
+    hdc = GetDC(app->hwnd_doc);
+    sc  = diagram_cache_get(lang_s, db->extra_len, src_s, db->diag_src_len, &doc_th, hdc, &app->fc);
+    if (sc && !sc->has_error && !sc->unsupported) {
+        bmp = diagram_render_bitmap(hdc, sc, &dth, &app->fc, 200, &bw, &bh);
+        if (bmp) {
+            if (xp_img_copy_clipboard(app->hwnd_main, hdc, bmp, bw, bh)) {
+                MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_DIAG_IMG_COPIED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+            }
+            DeleteObject(bmp);
+        }
+    }
+    if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+}
+
+static void diag_export_svg_block(AppState* app, uint32_t blk_idx) {
+    OPENFILENAMEW ofn;
+    WCHAR path[MAX_PATH];
+    Theme doc_th;
+    DiagTheme dth;
+    const DocBlock* db;
+    const WCHAR* lang_s;
+    const WCHAR* src_s;
+    HDC hdc;
+    const DiagScene* sc;
+    if (!app->doc || blk_idx >= app->doc->block_count) return;
+    db = &app->doc->blocks[blk_idx];
+    if (db->type != BLK_DIAGRAM) return;
+
+    memset(&ofn, 0, sizeof(ofn));
+    xp_wcscpy_s(path, MAX_PATH, L"diagram.svg");
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"SVG Vector (*.svg)\0*.svg\0All Files (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = path;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = L"svg";
+    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+
+    lang_s = db->extra_len > 0 ? (app->doc->pool.data + db->extra_off) : L"mermaid";
+    src_s  = db->diag_src_len > 0 ? (app->doc->pool.data + db->diag_src_off) : L"";
+    get_doc_theme(app, &doc_th);
+    diagram_theme_from_app(&dth, &doc_th);
+    hdc = GetDC(app->hwnd_doc);
+    sc  = diagram_cache_get(lang_s, db->extra_len, src_s, db->diag_src_len, &doc_th, hdc, &app->fc);
+    if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+    if (sc && !sc->has_error && !sc->unsupported) {
+        size_t slen = 0;
+        char* svg = diagram_export_svg(sc, &dth, &slen);
+        int ok = (svg && xp_write_file_atomic(path, svg, slen));
+        xp_free(svg);
+        MessageBoxW(app->hwnd_main, i18n_get(ok ? STR_MSG_DIAG_EXPORT_OK : STR_MSG_DIAG_EXPORT_FAIL),
+                    i18n_get(STR_APP_NAME), (ok ? MB_ICONINFORMATION : MB_ICONERROR) | MB_OK);
+    }
+}
+
+static void diag_export_png_block(AppState* app, uint32_t blk_idx) {
+    OPENFILENAMEW ofn;
+    WCHAR path[MAX_PATH];
+    Theme doc_th;
+    DiagTheme dth;
+    const DocBlock* db;
+    const WCHAR* lang_s;
+    const WCHAR* src_s;
+    HDC hdc;
+    const DiagScene* sc;
+    if (!app->doc || blk_idx >= app->doc->block_count) return;
+    db = &app->doc->blocks[blk_idx];
+    if (db->type != BLK_DIAGRAM) return;
+
+    memset(&ofn, 0, sizeof(ofn));
+    xp_wcscpy_s(path, MAX_PATH, L"diagram.png");
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"PNG Image (*.png)\0*.png\0JPEG Image (*.jpg)\0*.jpg\0Bitmap (*.bmp)\0*.bmp\0\0";
+    ofn.lpstrFile   = path;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = L"png";
+    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+
+    lang_s = db->extra_len > 0 ? (app->doc->pool.data + db->extra_off) : L"mermaid";
+    src_s  = db->diag_src_len > 0 ? (app->doc->pool.data + db->diag_src_off) : L"";
+    get_doc_theme(app, &doc_th);
+    diagram_theme_from_app(&dth, &doc_th);
+    hdc = GetDC(app->hwnd_doc);
+    sc  = diagram_cache_get(lang_s, db->extra_len, src_s, db->diag_src_len, &doc_th, hdc, &app->fc);
+    if (sc && !sc->has_error && !sc->unsupported) {
+        int bw = 0, bh = 0, ok = 0;
+        HBITMAP bmp = diagram_render_bitmap(hdc, sc, &dth, &app->fc, 200, &bw, &bh);
+        if (bmp) {
+            size_t pl = xp_wcslen(path);
+            if (pl >= 4 && xp_wcsicmp(path + pl - 4, L".bmp") == 0) ok = xp_img_save_bmp(hdc, bmp, bw, bh, path);
+            else ok = xp_img_save_png(hdc, bmp, bw, bh, path);
+            DeleteObject(bmp);
+        }
+        MessageBoxW(app->hwnd_main, i18n_get(ok ? STR_MSG_DIAG_EXPORT_OK : STR_MSG_DIAG_EXPORT_FAIL),
+                    i18n_get(STR_APP_NAME), (ok ? MB_ICONINFORMATION : MB_ICONERROR) | MB_OK);
+    }
+    if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+}
+
+static void img_open_viewer_idx(AppState* app, int32_t img_idx) {
+    Theme doc_th;
+    DocImage* im;
+    if (!app->doc || img_idx < 0 || (uint32_t)img_idx >= app->doc->image_count) return;
+    md_doc_ensure_image(app->doc, img_idx);
+    im = &app->doc->images[img_idx];
+    if (!im->hbmp || im->width <= 0 || im->height <= 0) return;
+    get_doc_theme(app, &doc_th);
+    viewer_open_image(app->hwnd_main, app->hinst, im->hbmp, im->width, im->height,
+                      app->doc->pool.data + im->src_off, &doc_th, app->dpi);
+}
+
+static void img_copy_idx(AppState* app, int32_t img_idx) {
+    DocImage* im;
+    HDC hdc;
+    if (!app->doc || img_idx < 0 || (uint32_t)img_idx >= app->doc->image_count) return;
+    md_doc_ensure_image(app->doc, img_idx);
+    im = &app->doc->images[img_idx];
+    if (!im->hbmp || im->width <= 0 || im->height <= 0) return;
+    hdc = GetDC(app->hwnd_doc);
+    if (xp_img_copy_clipboard(app->hwnd_main, hdc, im->hbmp, im->width, im->height)) {
+        MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_DIAG_IMG_COPIED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+    }
+    if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+}
+
+static void img_save_as_idx(AppState* app, int32_t img_idx) {
+    OPENFILENAMEW ofn;
+    WCHAR path[MAX_PATH];
+    DocImage* im;
+    HDC hdc;
+    int ok = 0;
+    if (!app->doc || img_idx < 0 || (uint32_t)img_idx >= app->doc->image_count) return;
+    md_doc_ensure_image(app->doc, img_idx);
+    im = &app->doc->images[img_idx];
+    if (!im->hbmp || im->width <= 0 || im->height <= 0) return;
+
+    memset(&ofn, 0, sizeof(ofn));
+    xp_wcscpy_s(path, MAX_PATH, L"image.png");
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"PNG Image (*.png)\0*.png\0JPEG Image (*.jpg)\0*.jpg\0Bitmap (*.bmp)\0*.bmp\0\0";
+    ofn.lpstrFile   = path;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = L"png";
+    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+
+    hdc = GetDC(app->hwnd_doc);
+    {
+        size_t pl = xp_wcslen(path);
+        if (pl >= 4 && xp_wcsicmp(path + pl - 4, L".bmp") == 0) ok = xp_img_save_bmp(hdc, im->hbmp, im->width, im->height, path);
+        else ok = xp_img_save_png(hdc, im->hbmp, im->width, im->height, path);
+    }
+    if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+    MessageBoxW(app->hwnd_main, i18n_get(ok ? STR_MSG_DIAG_EXPORT_OK : STR_MSG_DIAG_EXPORT_FAIL),
+                i18n_get(STR_APP_NAME), (ok ? MB_ICONINFORMATION : MB_ICONERROR) | MB_OK);
 }
 
 static void get_doc_theme(const AppState* app, Theme* out) {
@@ -1955,11 +2212,11 @@ static void show_eyedropper_assign_menu(AppState* app, HWND hwnd, int x, int y, 
     DestroyMenu(pop);
 }
 
-static void save_mdnote_dialog(AppState* app) {
+static int save_mdnote_dialog(AppState* app) {
     OPENFILENAMEW ofn;
     WCHAR buf[MAX_PATH];
     if (app->edit_mode != MODE_READ) {
-        sync_buffer_from_editor(app);
+        if (!sync_buffer_from_editor(app)) return 0;
         anno_bind_document(&app->anno, app->raw_utf8, app->raw_len,
                            app->is_demo ? L"demo.md" : (app->file_path[0] ? app->file_path : i18n_get(STR_UNTITLED)),
                            0);
@@ -1984,12 +2241,45 @@ static void save_mdnote_dialog(AppState* app) {
         if (anno_save_file(&app->anno, buf)) {
             InvalidateRect(app->hwnd_main, NULL, FALSE);
             MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_NOTE_SAVED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+            return 1;
         } else {
             WCHAR msg[MAX_PATH + 96];
             xp_wcscpy_s(msg, MAX_PATH + 96, i18n_get(STR_MSG_NOTE_SAVE_FAIL));
             xp_wcscat_s(msg, MAX_PATH + 96, buf);
             MessageBoxW(app->hwnd_main, msg, i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+            return 0;
         }
+    }
+    return 0;
+}
+
+static void export_anno_notes_dialog(AppState* app) {
+    OPENFILENAMEW ofn;
+    WCHAR buf[MAX_PATH];
+    memset(&ofn, 0, sizeof(ofn));
+    if (!app->is_demo && app->file_path[0]) {
+        xp_wcscpy_s(buf, MAX_PATH, app->file_path);
+        xp_wcscat_s(buf, MAX_PATH, L"_notes.md");
+    } else {
+        xp_wcscpy_s(buf, MAX_PATH, L"review_notes.md");
+    }
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = app->hwnd_main;
+    ofn.lpstrFilter = L"Markdown Files (*.md)\0*.md\0All Files (*.*)\0*.*\0\0";
+    ofn.lpstrFile   = buf;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = L"md";
+    ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (GetSaveFileNameW(&ofn)) {
+        size_t mlen = 0;
+        const WCHAR* title = app->is_demo ? L"Shinkou Showcase" : (app->file_path[0] ? app->anno.doc_name : i18n_get(STR_UNTITLED));
+        char* md = anno_export_markdown(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len, title, &mlen);
+        if (md && xp_write_file_atomic(buf, md, mlen)) {
+            MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_NOTES_EXPORT_OK), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
+        } else {
+            MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_NOTES_EXPORT_FAIL), i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+        }
+        xp_free(md);
     }
 }
 
@@ -2126,6 +2416,7 @@ static void apply_theme(AppState* app, ThemeId id) {
     const Theme* th;
     app->theme_id = id;
     th = theme_get(id);
+    diagram_set_default_theme(th);
     xp_set_dark_titlebar(app->hwnd_main, th->is_dark);
     xp_set_control_dark_theme(app->hwnd_editor, th->is_dark);
     xp_set_control_dark_theme(app->hwnd_find_edit, th->is_dark);
@@ -2534,6 +2825,8 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 vst.hover_link_idx = app->hover_link_idx;
                 vst.hover_copy_blk = app->hover_copy_blk;
                 vst.copied_blk     = app->copied_blk;
+                vst.hover_diag_blk = app->hover_diag_blk;
+                vst.hover_diag_btn = app->hover_diag_btn;
                 vst.matches        = app->matches;
                 vst.match_count    = app->match_count;
                 vst.cur_match      = app->cur_match;
@@ -2728,6 +3021,29 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
             ReleaseDC(hwnd, hdc);
 
+            if (app->anno.active_tool == ANNO_TOOL_SELECT && hit.diag_block_idx >= 0 && hit.diag_btn != DIAG_BTN_NONE) {
+                uint32_t dbi = (uint32_t)hit.diag_block_idx;
+                if (hit.diag_btn == DIAG_BTN_COPY) {
+                    size_t clen = 0;
+                    WCHAR* code = layout_copy_code_block(app->doc, dbi, &clen);
+                    if (code) {
+                        copy_wstr_to_clipboard(app->hwnd_main, code, clen);
+                        xp_free(code);
+                        app->copied_blk = hit.diag_block_idx;
+                        SetTimer(app->hwnd_main, TIMER_COPIED, 1400, NULL);
+                        invalidate_doc_full(app);
+                    }
+                } else if (hit.diag_btn == DIAG_BTN_SOURCE && app->doc && dbi < app->doc->block_count) {
+                    app->doc->blocks[dbi].diag_show_source = !app->doc->blocks[dbi].diag_show_source;
+                    relayout_document(app, 1);
+                } else if (hit.diag_btn == DIAG_BTN_ZOOM) {
+                    diag_open_viewer_block(app, dbi);
+                } else if (hit.diag_btn == DIAG_BTN_SVG) {
+                    diag_export_svg_block(app, dbi);
+                }
+                return 0;
+            }
+
             if (app->anno.active_tool == ANNO_TOOL_SELECT && hit.copy_block_idx >= 0) {
                 size_t clen = 0;
                 WCHAR* code = layout_copy_code_block(app->doc, (uint32_t)hit.copy_block_idx, &clen);
@@ -2765,6 +3081,14 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             hdc = GetDC(hwnd);
             layout_hit_test(&app->layout, app->doc, hdc, &app->fc, x, y + app->scroll_y, &hit);
             ReleaseDC(hwnd, hdc);
+            if (app->anno.active_tool == ANNO_TOOL_SELECT && hit.diag_block_idx >= 0) {
+                diag_open_viewer_block(app, (uint32_t)hit.diag_block_idx);
+                return 0;
+            }
+            if (app->anno.active_tool == ANNO_TOOL_SELECT && hit.img_idx >= 0) {
+                img_open_viewer_idx(app, hit.img_idx);
+                return 0;
+            }
             if (hit.valid && app->layout.flat_text.len > 0) {
                 uint32_t p = hit.flat_pos;
                 uint32_t len = (uint32_t)app->layout.flat_text.len;
@@ -2927,17 +3251,22 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return 0;
             }
 
-            /* Zero-GDI O(log B) hover check for links & code [Copy] buttons! */
+            /* Zero-GDI O(log B) hover check for links, code [Copy] & diagram toolbar buttons! */
             {
-                int32_t h_link = -1, h_copy = -1;
-                layout_hover_test(&app->layout, app->doc, x, y + app->scroll_y, &h_link, &h_copy);
-                if (h_link != app->hover_link_idx || h_copy != app->hover_copy_blk) {
+                int32_t h_link = -1, h_copy = -1, h_dblk = -1;
+                int h_dbtn = DIAG_BTN_NONE;
+                layout_hover_test_ex(&app->layout, app->doc, x, y + app->scroll_y,
+                                     &h_link, &h_copy, &h_dblk, &h_dbtn);
+                if (h_link != app->hover_link_idx || h_copy != app->hover_copy_blk ||
+                    h_dblk != app->hover_diag_blk || h_dbtn != app->hover_diag_btn) {
                     app->hover_link_idx = h_link;
                     app->hover_copy_blk = h_copy;
+                    app->hover_diag_blk = h_dblk;
+                    app->hover_diag_btn = h_dbtn;
                     invalidate_doc_full(app);
                     InvalidateRect(app->hwnd_main, NULL, FALSE);
                 }
-                SetCursor(LoadCursorW(NULL, (h_link >= 0 || h_copy >= 0) ? IDC_HAND : IDC_IBEAM));
+                SetCursor(LoadCursorW(NULL, (h_link >= 0 || h_copy >= 0 || h_dbtn != DIAG_BTN_NONE) ? IDC_HAND : IDC_IBEAM));
             }
             return 0;
         }
@@ -2985,6 +3314,7 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     if (app->sel_anchor != app->sel_end) {
                         anno_push_undo(&app->anno);
                         anno_add_highlight(&app->anno, app->sel_anchor, app->sel_end, app->anno.hl_color);
+                        anno_capture_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
                         InvalidateRect(app->hwnd_main, NULL, FALSE);
                     }
                     app->has_selection = 0;
@@ -3027,6 +3357,8 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
             app->ctx_link_idx   = hit.link_idx;
             app->ctx_code_blk   = code_blk;
+            app->ctx_diag_blk   = hit.diag_block_idx;
+            app->ctx_img_idx    = hit.img_idx;
             app->ctx_flat_valid = hit.valid;
             app->ctx_flat_pos   = hit.flat_pos;
 
@@ -3093,6 +3425,21 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 if (code_blk >= 0) {
                     ctx_add_item(app, pop, IDM_CTX_COPY_CODE, i18n_get(STR_CTX_COPY_CODE), 0);
+                    ctx_add_sep(app, pop);
+                }
+                if (hit.diag_block_idx >= 0) {
+                    ctx_add_item(app, pop, IDM_CTX_DIAG_VIEWER,     i18n_get(STR_DIAG_CTX_VIEWER), 0);
+                    ctx_add_item(app, pop, IDM_CTX_DIAG_TOGGLE_SRC, i18n_get(STR_DIAG_CTX_TOGGLE_SRC), 0);
+                    ctx_add_item(app, pop, IDM_CTX_DIAG_COPY_SRC,   i18n_get(STR_DIAG_CTX_COPY_SRC), 0);
+                    ctx_add_item(app, pop, IDM_CTX_DIAG_COPY_IMG,   i18n_get(STR_DIAG_CTX_COPY_IMG), 0);
+                    ctx_add_item(app, pop, IDM_CTX_DIAG_EXPORT_SVG, i18n_get(STR_DIAG_CTX_EXPORT_SVG), 0);
+                    ctx_add_item(app, pop, IDM_CTX_DIAG_EXPORT_PNG, i18n_get(STR_DIAG_CTX_EXPORT_PNG), 0);
+                    ctx_add_sep(app, pop);
+                }
+                if (hit.img_idx >= 0) {
+                    ctx_add_item(app, pop, IDM_CTX_IMG_VIEWER,  i18n_get(STR_IMG_CTX_VIEWER), 0);
+                    ctx_add_item(app, pop, IDM_CTX_IMG_COPY,    i18n_get(STR_IMG_CTX_COPY), 0);
+                    ctx_add_item(app, pop, IDM_CTX_IMG_SAVE_AS, i18n_get(STR_IMG_CTX_SAVE_AS), 0);
                     ctx_add_sep(app, pop);
                 }
                 if (hit.valid && anno_has_highlight_at(&app->anno, hit.flat_pos)) {
@@ -3316,9 +3663,9 @@ static LRESULT CALLBACK about_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             SetTextColor(hdc, th->fg_muted);
             {
 #ifdef _WIN64
-                const WCHAR* sub = L"Version 2.1.0  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.5.0  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
 #else
-                const WCHAR* sub = L"Version 2.1.0  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.5.0  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
 #endif
                 ExtTextOutW(hdc, pad + ico_sz + MulDiv(12, app->dpi, 96), MulDiv(36, app->dpi, 96),
                             0, NULL, sub, (UINT)xp_wcslen(sub), NULL);
@@ -3434,6 +3781,15 @@ static void handle_command(AppState* app, int id) {
             }
             break;
         case IDM_FILE_EXPORT_HTML: export_html_dialog(app); break;
+        case IDM_FILE_PRINT:
+            if (app->doc) {
+                const WCHAR* ttl = app->is_demo ? i18n_get(STR_APP_NAME)
+                                                : (app->file_path[0] ? app->anno.doc_name : i18n_get(STR_UNTITLED));
+                if (print_document_dialog(app->hwnd_main, app->doc, &app->anno, ttl, app->fc.use_builtin_math) < 0) {
+                    MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_PRINT_FAIL), i18n_get(STR_APP_NAME), MB_ICONERROR | MB_OK);
+                }
+            }
+            break;
         case IDM_FILE_AUTORELOAD:
             app->auto_reload = !app->auto_reload;
             update_menu_checks(app);
@@ -3594,6 +3950,7 @@ static void handle_command(AppState* app, int id) {
             if (app->has_selection && app->sel_anchor != app->sel_end) {
                 anno_push_undo(&app->anno);
                 anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.hl_color, ANNO_STYLE_BG);
+                anno_capture_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
                 app->has_selection = 0;
                 invalidate_doc_full(app);
                 InvalidateRect(app->hwnd_main, NULL, FALSE);
@@ -3603,6 +3960,7 @@ static void handle_command(AppState* app, int id) {
             if (app->has_selection && app->sel_anchor != app->sel_end) {
                 anno_push_undo(&app->anno);
                 anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_FG);
+                anno_capture_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
                 app->has_selection = 0;
                 invalidate_doc_full(app);
                 InvalidateRect(app->hwnd_main, NULL, FALSE);
@@ -3612,6 +3970,7 @@ static void handle_command(AppState* app, int id) {
             if (app->has_selection && app->sel_anchor != app->sel_end) {
                 anno_push_undo(&app->anno);
                 anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_UNDERLINE);
+                anno_capture_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
                 app->has_selection = 0;
                 invalidate_doc_full(app);
                 InvalidateRect(app->hwnd_main, NULL, FALSE);
@@ -3621,6 +3980,7 @@ static void handle_command(AppState* app, int id) {
             if (app->has_selection && app->sel_anchor != app->sel_end) {
                 anno_push_undo(&app->anno);
                 anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_WAVY);
+                anno_capture_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
                 app->has_selection = 0;
                 invalidate_doc_full(app);
                 InvalidateRect(app->hwnd_main, NULL, FALSE);
@@ -3630,6 +3990,7 @@ static void handle_command(AppState* app, int id) {
             if (app->has_selection && app->sel_anchor != app->sel_end) {
                 anno_push_undo(&app->anno);
                 anno_add_text_style(&app->anno, app->sel_anchor, app->sel_end, app->anno.fg_color, ANNO_STYLE_STRIKE);
+                anno_capture_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
                 app->has_selection = 0;
                 invalidate_doc_full(app);
                 InvalidateRect(app->hwnd_main, NULL, FALSE);
@@ -3860,8 +4221,9 @@ static void handle_command(AppState* app, int id) {
                 InvalidateRect(app->hwnd_main, NULL, FALSE);
             }
             break;
-        case IDM_ANNO_SAVE_NOTE:   save_mdnote_dialog(app); break;
-        case IDM_ANNO_IMPORT_NOTE: import_mdnote_dialog(app); break;
+        case IDM_ANNO_SAVE_NOTE:    save_mdnote_dialog(app); break;
+        case IDM_ANNO_IMPORT_NOTE:  import_mdnote_dialog(app); break;
+        case IDM_ANNO_EXPORT_NOTES: export_anno_notes_dialog(app); break;
 
         /* Context-menu enhanced actions & 1-click color direct apply */
         case IDM_CTX_FIND_SEL:
@@ -3900,6 +4262,47 @@ static void handle_command(AppState* app, int id) {
                     invalidate_doc_full(app);
                 }
             }
+            break;
+        case IDM_CTX_DIAG_TOGGLE_SRC:
+            if (app->doc && app->ctx_diag_blk >= 0 && (uint32_t)app->ctx_diag_blk < app->doc->block_count) {
+                app->doc->blocks[app->ctx_diag_blk].diag_show_source =
+                    !app->doc->blocks[app->ctx_diag_blk].diag_show_source;
+                relayout_document(app, 1);
+            }
+            break;
+        case IDM_CTX_DIAG_VIEWER:
+            if (app->ctx_diag_blk >= 0) diag_open_viewer_block(app, (uint32_t)app->ctx_diag_blk);
+            break;
+        case IDM_CTX_DIAG_COPY_SRC:
+            if (app->doc && app->ctx_diag_blk >= 0 && (uint32_t)app->ctx_diag_blk < app->doc->block_count) {
+                size_t clen = 0;
+                WCHAR* code = layout_copy_code_block(app->doc, (uint32_t)app->ctx_diag_blk, &clen);
+                if (code) {
+                    copy_wstr_to_clipboard(app->hwnd_main, code, clen);
+                    xp_free(code);
+                    app->copied_blk = app->ctx_diag_blk;
+                    SetTimer(app->hwnd_main, TIMER_COPIED, 1400, NULL);
+                    invalidate_doc_full(app);
+                }
+            }
+            break;
+        case IDM_CTX_DIAG_COPY_IMG:
+            if (app->ctx_diag_blk >= 0) diag_copy_image_block(app, (uint32_t)app->ctx_diag_blk);
+            break;
+        case IDM_CTX_DIAG_EXPORT_SVG:
+            if (app->ctx_diag_blk >= 0) diag_export_svg_block(app, (uint32_t)app->ctx_diag_blk);
+            break;
+        case IDM_CTX_DIAG_EXPORT_PNG:
+            if (app->ctx_diag_blk >= 0) diag_export_png_block(app, (uint32_t)app->ctx_diag_blk);
+            break;
+        case IDM_CTX_IMG_VIEWER:
+            if (app->ctx_img_idx >= 0) img_open_viewer_idx(app, app->ctx_img_idx);
+            break;
+        case IDM_CTX_IMG_COPY:
+            if (app->ctx_img_idx >= 0) img_copy_idx(app, app->ctx_img_idx);
+            break;
+        case IDM_CTX_IMG_SAVE_AS:
+            if (app->ctx_img_idx >= 0) img_save_as_idx(app, app->ctx_img_idx);
             break;
         case IDM_CTX_HL_YELLOW:
         case IDM_CTX_HL_GREEN:
@@ -4452,8 +4855,13 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         update_title(app);
                         InvalidateRect(app->hwnd_main, NULL, FALSE);
                     }
-                    /* Live preview debounce: 140ms */
-                    SetTimer(hwnd, TIMER_PREVIEW, 140, NULL);
+                    /* Adaptive live preview debounce; skip hidden preview re-layout in full-screen Edit Mode */
+                    if (app->edit_mode == MODE_SPLIT) {
+                        UINT delay_ms = (app->raw_len > 262144) ? 260u : ((app->raw_len > 65536) ? 160u : 100u);
+                        SetTimer(hwnd, TIMER_PREVIEW, delay_ms, NULL);
+                    } else if (app->edit_mode == MODE_EDIT && app->show_sidebar) {
+                        SetTimer(hwnd, TIMER_PREVIEW, 450u, NULL);
+                    }
                 }
                 return 0;
             }
@@ -4479,6 +4887,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     case 'O': handle_command(app, IDM_FILE_OPEN); return 0;
                     case 'S': handle_command(app, shift ? IDM_FILE_SAVE_AS : IDM_FILE_SAVE); return 0;
                     case 'E': handle_command(app, IDM_FILE_EXPORT_HTML); return 0;
+                    case 'P': handle_command(app, IDM_FILE_PRINT); return 0;
                     case 'M':
                         if (shift) { handle_command(app, IDM_ANNO_SAVE_NOTE); return 0; }
                         handle_command(app, app->edit_mode == MODE_SPLIT ? IDM_EDIT_MODE_READ : IDM_EDIT_MODE_SPLIT);
@@ -4536,6 +4945,7 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
 
         case WM_DESTROY:
+            viewer_close_all();
             KillTimer(hwnd, TIMER_WATCH);
             KillTimer(hwnd, TIMER_COPIED);
             KillTimer(hwnd, TIMER_PREVIEW);
@@ -4603,7 +5013,12 @@ static int app_main(HINSTANCE hinst) {
     app->hover_link_idx        = -1;
     app->hover_copy_blk        = -1;
     app->copied_blk            = -1;
+    app->hover_diag_blk        = -1;
+    app->hover_diag_btn        = DIAG_BTN_NONE;
     app->ctx_link_idx          = -1;
+    app->ctx_code_blk          = -1;
+    app->ctx_diag_blk          = -1;
+    app->ctx_img_idx           = -1;
     app->cur_match             = -1;
     app->hist_pos              = -1;
     app->ed_split_x            = -1;

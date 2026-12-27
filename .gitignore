@@ -28,6 +28,7 @@ tests/snap_*.png
 tests/v2_*.png
 tests/v3_*.png
 tests/v4_*.png
+tests/v5_*.png
 tests/test_bg_wallpaper.png
 tests/demo_export.html
 tests/exported_en.lang

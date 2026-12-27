@@ -221,13 +221,44 @@ static const char* const I18N_KEYS[STR_COUNT] = {
 
     "stat_readonly",
     "msg_demo_readonly",
-    "msg_demo_no_save"
+    "msg_demo_no_save",
+
+    "msg_unsaved_anno_prompt",
+    "anno_export_notes",
+    "msg_notes_export_ok",
+    "msg_notes_export_fail",
+    "file_print",
+    "msg_print_fail",
+
+    "diag_view_source",
+    "diag_view_graph",
+    "diag_zoom_viewer",
+    "diag_copy_img",
+    "diag_export_svg",
+    "diag_export_png",
+    "diag_ctx_toggle_src",
+    "diag_ctx_viewer",
+    "diag_ctx_copy_src",
+    "diag_ctx_copy_img",
+    "diag_ctx_export_svg",
+    "diag_ctx_export_png",
+    "diag_viewer_title",
+    "diag_parse_err",
+    "diag_unsupported",
+    "msg_diag_img_copied",
+    "msg_diag_export_ok",
+    "msg_diag_export_fail",
+
+    "img_ctx_viewer",
+    "img_ctx_copy",
+    "img_ctx_save_as",
+    "img_viewer_title"
 };
 
 /* 简体中文 (zh-CN) */
 static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.1.0 - 内置示例",
+    L"Shinkou MDReader v2.5.0 - 内置示例",
     L"内置功能示例（拖拽 .md 文件或按 Ctrl+O 打开）",
     L"未命名.md",
 
@@ -340,12 +371,12 @@ static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
     L"已导出语言包模板文件，编辑后可通过“语言 -> 加载外部语言包”加载。",
     L"已扫描并加载外部字体目录中的字体。",
     L"关于 Shinkou MDReader",
-    L"Shinkou MDReader  v2.1.0\r\n"
+    L"Shinkou MDReader  v2.5.0\r\n"
     L"跨时代原生高性能 Markdown 阅读与编辑器\r\n"
     L"====================================================\r\n\r\n"
     L"【软件信息】\r\n"
     L"  名称：Shinkou MDReader\r\n"
-    L"  版本：v2.1.0 (Build 2.1.0.0)\r\n"
+    L"  版本：v2.5.0 (Build 2.5.0.0)\r\n"
     L"  架构：纯 C + Zero-CRT (/NODEFAULTLIB)，无外部运行库依赖\r\n"
     L"  兼容：Windows XP (SP0/SP2/SP3, 5.01 IA-32) 至 Windows 11\r\n"
     L"  渲染：双缓冲视口虚拟化原生 Win32 GDI + 原生二维 TeX 数学引擎\r\n"
@@ -481,13 +512,44 @@ static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
 
     L"只读示例",
     L"内置示例文档受只读保护，不允许修改。\n\n如需编辑内容，请按 Ctrl+N 新建文档，或按 Ctrl+O 打开其他 Markdown 文件。",
-    L"内置示例文档受只读保护，不允许保存或另存为。\n\n如需编写并保存文档，请按 Ctrl+N 新建文档或打开您自己的 Markdown 文件。"
+    L"内置示例文档受只读保护，不允许保存或另存为。\n\n如需编写并保存文档，请按 Ctrl+N 新建文档或打开您自己的 Markdown 文件。",
+
+    L"当前文档有未保存的阅读标注，是否在继续前导出为 .mdnote 文件？",
+    L"导出标注为 Markdown 复习笔记...",
+    L"已成功将阅读标注导出为 Markdown 复习笔记。",
+    L"导出复习笔记失败。",
+    L"打印 / 导出 PDF(&P)...\tCtrl+P",
+    L"打印失败，请检查打印机或 Microsoft Print to PDF 配置。",
+
+    L"源码",
+    L"图形",
+    L"放大",
+    L"复制图",
+    L"SVG",
+    L"PNG",
+    L"切换图表 / 源码视图",
+    L"在独立图表查看器中打开（缩放与平移）...",
+    L"复制图表 Mermaid 源码",
+    L"复制图表为图片",
+    L"导出图表为 SVG 矢量图...",
+    L"导出图表为 PNG 图片...",
+    L"图表查看器（滚轮缩放 / 拖动平移 / 双击适应窗口）",
+    L"图表解析失败",
+    L"暂未支持的图表类型（已保留并显示源码）",
+    L"已将图表图片复制到剪贴板。",
+    L"图表导出成功。",
+    L"图表导出失败。",
+
+    L"在图片查看器中打开（缩放 / 旋转）...",
+    L"复制图片",
+    L"图片另存为...",
+    L"图片查看器（滚轮缩放 / 拖动平移 / R 旋转 / 双击适应）"
 };
 
 /* 繁體中文 (zh-TW) */
 static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.1.0 - 內建範例",
+    L"Shinkou MDReader v2.5.0 - 內建範例",
     L"內建功能範例（拖曳 .md 檔案或按 Ctrl+O 開啟）",
     L"未命名.md",
 
@@ -600,12 +662,12 @@ static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
     L"已匯出語言包範本檔案。",
     L"已掃描並載入外部字型資料夾中的字型。",
     L"關於 Shinkou MDReader",
-    L"Shinkou MDReader  v2.1.0\r\n"
+    L"Shinkou MDReader  v2.5.0\r\n"
     L"跨時代原生高效能 Markdown 閱讀與編輯器\r\n"
     L"====================================================\r\n\r\n"
     L"【軟體資訊】\r\n"
     L"  名稱：Shinkou MDReader\r\n"
-    L"  版本：v2.1.0 (Build 2.1.0.0)\r\n"
+    L"  版本：v2.5.0 (Build 2.5.0.0)\r\n"
     L"  架構：純 C + Zero-CRT (/NODEFAULTLIB)，零外部執行階段相依\r\n"
     L"  相容：Windows XP (SP0/SP2/SP3, 5.01 IA-32) 至 Windows 11\r\n"
     L"  渲染：雙緩衝視埠虛擬化原生 GDI + 原生二維 TeX 數學引擎\r\n\r\n"
@@ -734,13 +796,44 @@ static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
 
     L"唯讀範例",
     L"內建範例文件受唯讀保護，不允許修改。\n\n如需編輯內容，請按 Ctrl+N 新增文件，或按 Ctrl+O 開啟其他 Markdown 檔案。",
-    L"內建範例文件受唯讀保護，不允許儲存或另存新檔。\n\n如需編寫並儲存文件，請按 Ctrl+N 新增文件或開啟您自己的 Markdown 檔案。"
+    L"內建範例文件受唯讀保護，不允許儲存或另存新檔。\n\n如需編寫並儲存文件，請按 Ctrl+N 新增文件或開啟您自己的 Markdown 檔案。",
+
+    L"目前文件有尚未儲存的閱讀標註，是否在繼續前匯出為 .mdnote 檔案？",
+    L"匯出標註為 Markdown 複習筆記...",
+    L"已成功將閱讀標註匯出為 Markdown 複習筆記。",
+    L"匯出複習筆記失敗。",
+    L"列印 / 匯出 PDF(&P)...\tCtrl+P",
+    L"列印失敗，請檢查印表機或 PDF 列印設定。",
+
+    L"原始碼",
+    L"圖形",
+    L"放大",
+    L"複製圖",
+    L"SVG",
+    L"PNG",
+    L"切換圖表 / 原始碼檢視",
+    L"在獨立圖表檢視器中開啟（縮放與平移）...",
+    L"複製圖表 Mermaid 原始碼",
+    L"複製圖表為圖片",
+    L"匯出圖表為 SVG 向量圖...",
+    L"匯出圖表為 PNG 圖片...",
+    L"圖表檢視器（滾輪縮放 / 拖曳平移 / 雙擊適應視窗）",
+    L"圖表解析失敗",
+    L"暫未支援的圖表類型（已保留並顯示原始碼）",
+    L"已將圖表圖片複製到剪貼簿。",
+    L"圖表匯出成功。",
+    L"圖表匯出失敗。",
+
+    L"在圖片檢視器中開啟（縮放 / 旋轉）...",
+    L"複製圖片",
+    L"圖片另存新檔...",
+    L"圖片檢視器（滾輪縮放 / 拖曳平移 / R 旋轉 / 雙擊適應）"
 };
 
 /* English (en-US) */
 static const WCHAR* const STR_EN_US[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.1.0 - Built-in Showcase",
+    L"Shinkou MDReader v2.5.0 - Built-in Showcase",
     L"Built-in Showcase (Drop a .md file or press Ctrl+O)",
     L"Untitled.md",
 
@@ -853,12 +946,12 @@ static const WCHAR* const STR_EN_US[STR_COUNT] = {
     L"Language template exported successfully.",
     L"Scanned and loaded custom fonts from fonts\\ directory.",
     L"About Shinkou MDReader",
-    L"Shinkou MDReader  v2.1.0\r\n"
+    L"Shinkou MDReader  v2.5.0\r\n"
     L"Fast Native Markdown Reader & Editor for Windows XP - Windows 11\r\n"
     L"====================================================\r\n\r\n"
     L"[Application Info]\r\n"
     L"  Product : Shinkou MDReader\r\n"
-    L"  Version : v2.1.0 (Build 2.1.0.0)\r\n"
+    L"  Version : v2.5.0 (Build 2.5.0.0)\r\n"
     L"  Runtime : Pure C + Zero-CRT (/NODEFAULTLIB), zero external DLLs\r\n"
     L"  OS      : Windows XP (SP0/SP2/SP3, 5.01 IA-32) through Windows 11\r\n"
     L"  Engine  : Virtualized Double-Buffered Win32 GDI + Native 2D TeX Math\r\n\r\n"
@@ -992,13 +1085,44 @@ static const WCHAR* const STR_EN_US[STR_COUNT] = {
 
     L"Read-Only Demo",
     L"The built-in showcase document is read-only and cannot be modified.\n\nPress Ctrl+N to create a new document or Ctrl+O to open a Markdown file.",
-    L"The built-in showcase document is read-only and cannot be saved.\n\nPress Ctrl+N to create a new document or open your own Markdown file to save."
+    L"The built-in showcase document is read-only and cannot be saved.\n\nPress Ctrl+N to create a new document or open your own Markdown file to save.",
+
+    L"You have unsaved reading annotations. Save them as a .mdnote file before continuing?",
+    L"Export Annotations as Markdown Review Notes...",
+    L"Review notes exported to Markdown successfully.",
+    L"Failed to export review notes.",
+    L"&Print / Export PDF...\tCtrl+P",
+    L"Printing failed. Please check your printer or PDF printer settings.",
+
+    L"Source",
+    L"Graph",
+    L"Zoom",
+    L"Copy Img",
+    L"SVG",
+    L"PNG",
+    L"Toggle Diagram / Source View",
+    L"Open in Diagram Viewer (Zoom && Pan)...",
+    L"Copy Diagram Mermaid Source",
+    L"Copy Diagram Image",
+    L"Export Diagram as SVG...",
+    L"Export Diagram as PNG...",
+    L"Diagram Viewer (Wheel Zoom / Drag Pan / Double-Click Fit)",
+    L"Diagram parse error",
+    L"Unsupported diagram syntax (showing raw source)",
+    L"Diagram image copied to clipboard.",
+    L"Diagram exported successfully.",
+    L"Failed to export diagram.",
+
+    L"Open in Image Viewer (Zoom / Rotate)...",
+    L"Copy Image",
+    L"Save Image As...",
+    L"Image Viewer (Wheel Zoom / Drag Pan / R Rotate / Double-Click Fit)"
 };
 
 /* 日本語 (ja-JP) */
 static const WCHAR* const STR_JA_JP[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.1.0 - 内蔵デモ",
+    L"Shinkou MDReader v2.5.0 - 内蔵デモ",
     L"内蔵デモ（.md ファイルをドロップまたは Ctrl+O で開く）",
     L"無題.md",
 
@@ -1111,12 +1235,12 @@ static const WCHAR* const STR_JA_JP[STR_COUNT] = {
     L"言語パックテンプレートを出力しました。",
     L"fonts\\ フォルダからカスタムフォントを読み込みました。",
     L"Shinkou MDReader について",
-    L"Shinkou MDReader  v2.1.0\r\n"
+    L"Shinkou MDReader  v2.5.0\r\n"
     L"Windows XP ～ Windows 11 対応 高速ネイティブ Markdown リーダー＆エディタ\r\n"
     L"====================================================\r\n\r\n"
     L"【ソフトウェア情報】\r\n"
     L"  製品名：Shinkou MDReader\r\n"
-    L"  バージョン：v2.1.0 (Build 2.1.0.0)\r\n"
+    L"  バージョン：v2.5.0 (Build 2.5.0.0)\r\n"
     L"  構成：純 C + Zero-CRT (/NODEFAULTLIB)、外部ランタイム不要\r\n"
     L"  対応 OS：Windows XP (SP0/SP2/SP3, 5.01 IA-32) ～ Windows 11\r\n"
     L"  描画：仮想化ダブルバッファ GDI + ネイティブ 2D TeX 数式レンダラ\r\n\r\n"
@@ -1245,7 +1369,38 @@ static const WCHAR* const STR_JA_JP[STR_COUNT] = {
 
     L"読み取り専用サンプル",
     L"内蔵サンプル文書は読み取り専用保護されており、変更できません。\n\n編集するには Ctrl+N で新規作成するか、Ctrl+O で他の Markdown ファイルを開いてください。",
-    L"内蔵サンプル文書は読み取り専用保護されており、保存および名前を付けて保存はできません。\n\n保存するには Ctrl+N で新規作成するか、ご自身の Markdown ファイルを開いてください。"
+    L"内蔵サンプル文書は読み取り専用保護されており、保存および名前を付けて保存はできません。\n\n保存するには Ctrl+N で新規作成するか、ご自身の Markdown ファイルを開いてください。",
+
+    L"未保存の読書注釈があります。続行する前に .mdnote ファイルとして保存しますか？",
+    L"注釈を Markdown 復習ノートとして出力...",
+    L"読書注釈を Markdown 復習ノートとして書き出しました。",
+    L"復習ノートの書き出しに失敗しました。",
+    L"印刷 / PDF 出力(&P)...\tCtrl+P",
+    L"印刷を開始できませんでした。プリンタ設定を確認してください。",
+
+    L"ソース",
+    L"図表",
+    L"拡大",
+    L"画像コピー",
+    L"SVG",
+    L"PNG",
+    L"図表 / ソース表示を切替",
+    L"図表ビューアで開く（ズーム・パン）...",
+    L"図表 Mermaid ソースをコピー",
+    L"図表画像をコピー",
+    L"図表を SVG として出力...",
+    L"図表を PNG として出力...",
+    L"図表ビューア（ホイール拡大縮小 / ドラッグ移動 / ダブルクリック適合）",
+    L"図表の解析に失敗しました",
+    L"未対応の図表タイプです（ソースコードを表示しています）",
+    L"図表画像をクリップボードにコピーしました。",
+    L"図表を出力しました。",
+    L"図表の出力に失敗しました。",
+
+    L"画像ビューアで開く（拡大 / 回転）...",
+    L"画像をコピー",
+    L"画像を別名で保存...",
+    L"画像ビューア（ホイール拡大縮小 / ドラッグ移動 / R 回転 / ダブルクリック適合）"
 };
 
 static const WCHAR* const* const BUILTIN_TABLES[LANG_BUILTIN_COUNT] = {

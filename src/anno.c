@@ -349,6 +349,191 @@ int anno_has_any(const AnnoDoc* ad) {
     return (ad->hl_count > 0 || ad->stroke_count > 0 || ad->has_custom_bg || ad->has_custom_fg || ad->has_bg_img);
 }
 
+int anno_has_unsaved(const AnnoDoc* ad) {
+    if (!ad || !ad->dirty) return 0;
+    return (ad->hl_count > 0 || ad->stroke_count > 0 || ad->mdnote_path[0] != 0);
+}
+
+static void capture_one_anchor(AnnoHighlight* h, const WCHAR* flat_text, size_t flat_len) {
+    uint32_t s, e, len, pre_s, post_e;
+    if (!h || !flat_text || flat_len == 0) return;
+    if (h->flat_start >= flat_len || h->flat_end <= h->flat_start) return;
+    s = h->flat_start;
+    e = (h->flat_end <= flat_len) ? h->flat_end : (uint32_t)flat_len;
+    len = e - s;
+    if (len > 47) len = 47;
+    memcpy(h->anchor_text, flat_text + s, len * sizeof(WCHAR));
+    h->anchor_text[len] = 0;
+    h->anchor_len = (uint8_t)len;
+
+    pre_s = (s > 15) ? (s - 15) : 0;
+    h->pre_len = (uint8_t)(s - pre_s);
+    if (h->pre_len > 0) memcpy(h->anchor_pre, flat_text + pre_s, h->pre_len * sizeof(WCHAR));
+    h->anchor_pre[h->pre_len] = 0;
+
+    post_e = (e + 15 <= flat_len) ? (e + 15) : (uint32_t)flat_len;
+    h->post_len = (uint8_t)(post_e - e);
+    if (h->post_len > 0) memcpy(h->anchor_post, flat_text + e, h->post_len * sizeof(WCHAR));
+    h->anchor_post[h->post_len] = 0;
+}
+
+void anno_capture_anchors(AnnoDoc* ad, const WCHAR* flat_text, size_t flat_len) {
+    uint32_t i;
+    if (!ad || !flat_text || flat_len == 0) return;
+    for (i = 0; i < ad->hl_count; i++) {
+        if (ad->highlights[i].anchor_len == 0) {
+            capture_one_anchor(&ad->highlights[i], flat_text, flat_len);
+        }
+    }
+}
+
+int anno_relocate_anchors(AnnoDoc* ad, const WCHAR* flat_text, size_t flat_len) {
+    uint32_t i;
+    int relocated = 0;
+    if (!ad || !flat_text || flat_len == 0) return 0;
+
+    for (i = 0; i < ad->hl_count; i++) {
+        AnnoHighlight* h = &ad->highlights[i];
+        uint32_t orig_span;
+        if (h->anchor_len == 0) {
+            capture_one_anchor(h, flat_text, flat_len);
+            continue;
+        }
+        /* Fast path: text at current [flat_start..] still matches anchor */
+        if (h->flat_start + h->anchor_len <= flat_len &&
+            memcmp(flat_text + h->flat_start, h->anchor_text, h->anchor_len * sizeof(WCHAR)) == 0) {
+            continue;
+        }
+        /* Search for best match of anchor_text scored by prefix/suffix context and proximity */
+        orig_span = (h->flat_end > h->flat_start) ? (h->flat_end - h->flat_start) : h->anchor_len;
+        {
+            size_t pos;
+            int best_score = -1;
+            uint32_t best_pos = 0;
+            uint32_t best_dist = 0xFFFFFFFFu;
+            size_t limit = (flat_len >= h->anchor_len) ? (flat_len - h->anchor_len + 1) : 0;
+
+            for (pos = 0; pos < limit; pos++) {
+                if (flat_text[pos] == h->anchor_text[0] &&
+                    memcmp(flat_text + pos, h->anchor_text, h->anchor_len * sizeof(WCHAR)) == 0) {
+                    int score = 100;
+                    uint32_t dist = (pos >= h->flat_start) ? (uint32_t)(pos - h->flat_start) : (uint32_t)(h->flat_start - pos);
+                    if (h->pre_len > 0 && pos >= h->pre_len &&
+                        memcmp(flat_text + pos - h->pre_len, h->anchor_pre, h->pre_len * sizeof(WCHAR)) == 0) {
+                        score += 50;
+                    }
+                    if (h->post_len > 0 && pos + orig_span + h->post_len <= flat_len &&
+                        memcmp(flat_text + pos + orig_span, h->anchor_post, h->post_len * sizeof(WCHAR)) == 0) {
+                        score += 50;
+                    }
+                    if (score > best_score || (score == best_score && dist < best_dist)) {
+                        best_score = score;
+                        best_pos = (uint32_t)pos;
+                        best_dist = dist;
+                    }
+                }
+            }
+            if (best_score >= 0) {
+                h->flat_start = best_pos;
+                h->flat_end   = best_pos + orig_span;
+                if (h->flat_end > flat_len) h->flat_end = (uint32_t)flat_len;
+                capture_one_anchor(h, flat_text, flat_len);
+                relocated++;
+            }
+        }
+    }
+    return relocated;
+}
+
+typedef struct AnnoSortItem {
+    uint32_t idx;
+    uint32_t start;
+    uint32_t end;
+} AnnoSortItem;
+
+static int cmp_anno_sort(const void* a, const void* b) {
+    const AnnoSortItem* x = (const AnnoSortItem*)a;
+    const AnnoSortItem* y = (const AnnoSortItem*)b;
+    if (x->start != y->start) return (x->start < y->start) ? -1 : 1;
+    if (x->end != y->end) return (x->end < y->end) ? -1 : 1;
+    return (x->idx < y->idx) ? -1 : 1;
+}
+
+static void append_hex_color(XpBuf* out, COLORREF c);
+
+char* anno_export_markdown(const AnnoDoc* ad, const WCHAR* flat_text, size_t flat_len,
+                           const WCHAR* doc_title, size_t* out_len) {
+    XpBuf out;
+    AnnoSortItem* order = NULL;
+    uint32_t i;
+    if (out_len) *out_len = 0;
+    if (!ad) return NULL;
+
+    xp_buf_init(&out);
+    xp_buf_append_str(&out, "# ");
+    if (doc_title && doc_title[0]) {
+        size_t ul = 0;
+        char* u8 = xp_wide_to_utf8(doc_title, xp_wcslen(doc_title), &ul);
+        if (u8) { xp_buf_append(&out, u8, ul); xp_free(u8); }
+    } else {
+        xp_buf_append_str(&out, "Document");
+    }
+    xp_buf_append_str(&out, " - Review Notes\r\n\r\n");
+
+    if (ad->hl_count > 0 && flat_text && flat_len > 0) {
+        order = (AnnoSortItem*)xp_malloc(ad->hl_count * sizeof(AnnoSortItem));
+        if (order) {
+            for (i = 0; i < ad->hl_count; i++) {
+                order[i].idx   = i;
+                order[i].start = ad->highlights[i].flat_start;
+                order[i].end   = ad->highlights[i].flat_end;
+            }
+            qsort(order, ad->hl_count, sizeof(AnnoSortItem), cmp_anno_sort);
+            for (i = 0; i < ad->hl_count; i++) {
+                const AnnoHighlight* h = &ad->highlights[order[i].idx];
+                uint32_t s = h->flat_start;
+                uint32_t e = (h->flat_end <= flat_len) ? h->flat_end : (uint32_t)flat_len;
+                char* excerpt;
+                size_t elen = 0, k;
+                if (s >= e) continue;
+
+                xp_buf_append_str(&out, "- **[");
+                if (h->flags & ANNO_STYLE_BG) xp_buf_append_str(&out, "Highlight");
+                else if (h->flags & ANNO_STYLE_FG) xp_buf_append_str(&out, "Color");
+                else if (h->flags & ANNO_STYLE_WAVY) xp_buf_append_str(&out, "Wavy");
+                else if (h->flags & ANNO_STYLE_UNDERLINE) xp_buf_append_str(&out, "Underline");
+                else if (h->flags & ANNO_STYLE_STRIKE) xp_buf_append_str(&out, "Strike");
+                else xp_buf_append_str(&out, "Note");
+                xp_buf_append_ch(&out, ' ');
+                append_hex_color(&out, h->color);
+                xp_buf_append_str(&out, "]** ");
+
+                excerpt = xp_wide_to_utf8(flat_text + s, e - s, &elen);
+                if (excerpt) {
+                    for (k = 0; k < elen; k++) {
+                        if (excerpt[k] == '\r' || excerpt[k] == '\n') xp_buf_append_ch(&out, ' ');
+                        else xp_buf_append_ch(&out, excerpt[k]);
+                    }
+                    xp_free(excerpt);
+                }
+                xp_buf_append_str(&out, "\r\n");
+            }
+            xp_free(order);
+        }
+    } else {
+        xp_buf_append_str(&out, "_No text annotations found._\r\n");
+    }
+
+    if (ad->stroke_count > 0) {
+        xp_buf_append_str(&out, "\r\n---\r\n\r\n_Freehand strokes recorded in `.mdnote`: ");
+        xp_buf_append_int(&out, (int)ad->stroke_count);
+        xp_buf_append_str(&out, "_\r\n");
+    }
+
+    if (out_len) *out_len = out.len;
+    return out.data;
+}
+
 /* =========================================================================
  * Text Background / Font Color / Underline / Wavy / Strike Annotations
  * ========================================================================= */
@@ -364,6 +549,7 @@ int anno_add_text_style(AnnoDoc* ad, uint32_t flat_a, uint32_t flat_b, COLORREF 
         ad->highlights = np;
         ad->hl_cap = ncap;
     }
+    memset(&ad->highlights[ad->hl_count], 0, sizeof(AnnoHighlight));
     ad->highlights[ad->hl_count].flat_start = s;
     ad->highlights[ad->hl_count].flat_end   = e;
     ad->highlights[ad->hl_count].color      = color;
@@ -890,7 +1076,7 @@ int anno_save_file(AnnoDoc* ad, const WCHAR* path) {
         xp_buf_append_str(&out, "\r\n");
     }
 
-    ok = xp_write_file_bytes(path, out.data, out.len);
+    ok = xp_write_file_atomic(path, out.data, out.len);
     xp_buf_free(&out);
     if (ok) {
         ad->dirty = 0;

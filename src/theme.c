@@ -520,6 +520,10 @@ void font_cache_init(FontCache* fc, HDC hdc, int dpi, int zoom_pct) {
         NULL
     };
     memset(fc, 0, sizeof(*fc));
+    {
+        int i;
+        for (i = 0; i < FONT_HASH_SLOTS; i++) fc->hash_idx[i] = -1;
+    }
     fc->dpi = (dpi >= 72) ? dpi : 96;
     fc->zoom_pct = (zoom_pct >= 50 && zoom_pct <= 300) ? zoom_pct : 100;
     pick_best_font(hdc, SANS_CANDS, fc->sans_face);
@@ -554,6 +558,7 @@ void font_cache_free(FontCache* fc) {
         }
     }
     fc->count = 0;
+    for (i = 0; i < FONT_HASH_SLOTS; i++) fc->hash_idx[i] = -1;
 }
 
 void font_cache_reset(FontCache* fc, int dpi, int zoom_pct) {
@@ -567,30 +572,41 @@ int font_scale_px(const FontCache* fc, int logical_px) {
     return (v < 1 && logical_px > 0) ? 1 : v;
 }
 
+static uint32_t pack_font_key(int family, int px, int bold, int italic, int underline, int strike) {
+    return ((uint32_t)(family & 3)) |
+           (((uint32_t)(px & 0x3FF)) << 2) |
+           ((bold ? 1u : 0u) << 12) |
+           ((italic ? 1u : 0u) << 13) |
+           ((underline ? 1u : 0u) << 14) |
+           ((strike ? 1u : 0u) << 15);
+}
+
 const CachedFont* font_cache_get(FontCache* fc, HDC hdc, int family, int logical_px,
                                  int bold, int italic, int underline, int strike) {
     int px = font_scale_px(fc, logical_px);
     int weight = bold ? FW_BOLD : FW_NORMAL;
-    int i;
+    uint32_t key, slot;
     LOGFONTW lf;
     HFONT hf;
     HGDIOBJ old;
     TEXTMETRICW tm;
+    int widths[96];
+    int has_w = 0, cjk_uni = 0, fixed_ascii = 0;
+    uint16_t cjk_w = 0;
 
     if (px < 8) px = 8;
-    for (i = 0; i < fc->count; i++) {
-        CachedFont* e = &fc->entries[i];
-        if (e->family == family && e->px_height == px && e->weight == weight &&
-            e->italic == (uint8_t)(italic ? 1 : 0) &&
-            e->underline == (uint8_t)(underline ? 1 : 0) &&
-            e->strike == (uint8_t)(strike ? 1 : 0)) {
-            return e;
-        }
+    key = pack_font_key(family, px, bold, italic, underline, strike);
+    slot = ((key * 2654435761u) >> 24) & (FONT_HASH_SLOTS - 1);
+    while (fc->hash_idx[slot] >= 0) {
+        CachedFont* e = &fc->entries[fc->hash_idx[slot]];
+        if (e->key == key) return e;
+        slot = (slot + 1u) & (FONT_HASH_SLOTS - 1);
     }
 
     if (fc->count >= FONT_CACHE_MAX) {
-        /* Evict oldest half cleanly (should never hit in normal docs) */
+        /* Evict cleanly (should never hit in normal docs) */
         font_cache_free(fc);
+        slot = ((key * 2654435761u) >> 24) & (FONT_HASH_SLOTS - 1);
     }
 
     memset(&lf, 0, sizeof(lf));
@@ -615,23 +631,105 @@ const CachedFont* font_cache_get(FontCache* fc, HDC hdc, int family, int logical
     old = SelectObject(hdc, hf);
     memset(&tm, 0, sizeof(tm));
     GetTextMetricsW(hdc, &tm);
+    /* Populate exact ClearType-hinted ASCII width table + uniform CJK probe ONCE per font */
+    if (!italic) {
+        int k;
+        int w0 = 0;
+        int all_same = 1;
+        has_w = 1;
+        for (k = 0; k < 95; k++) {
+            WCHAR ch = (WCHAR)(0x20 + k);
+            SIZE csz = { 0, 0 };
+            if (!GetTextExtentPoint32W(hdc, &ch, 1, &csz) || csz.cx <= 0 || csz.cx > 4096) {
+                has_w = 0;
+                break;
+            }
+            widths[k] = csz.cx;
+            if (k == 0) w0 = csz.cx;
+            else if (csz.cx != w0) all_same = 0;
+        }
+        if (has_w) {
+            fixed_ascii = all_same;
+            /* Probe 4 diverse CJK ideographs; if uniform, enable O(1) zero-GDI CJK measurement */
+            {
+                static const WCHAR PROBE[4] = { 0x4E2D, 0x6587, 0x7F16, 0x8BD1 };
+                int cw[4] = { 0, 0, 0, 0 };
+                int ok = 1;
+                for (k = 0; k < 4; k++) {
+                    SIZE csz = { 0, 0 };
+                    if (!GetTextExtentPoint32W(hdc, &PROBE[k], 1, &csz) || csz.cx <= 0 || csz.cx > 4096) {
+                        ok = 0; break;
+                    }
+                    cw[k] = csz.cx;
+                }
+                if (ok && cw[0] == cw[1] && cw[0] == cw[2] && cw[0] == cw[3]) {
+                    cjk_w = (uint16_t)cw[0];
+                    cjk_uni = 1;
+                }
+            }
+        }
+    }
     SelectObject(hdc, old);
 
     {
-        CachedFont* e = &fc->entries[fc->count++];
-        e->family        = family;
-        e->px_height     = px;
-        e->weight        = weight;
-        e->italic        = (uint8_t)(italic ? 1 : 0);
-        e->underline     = (uint8_t)(underline ? 1 : 0);
-        e->strike        = (uint8_t)(strike ? 1 : 0);
-        e->hfont         = hf;
-        e->tm_height     = tm.tmHeight > 0 ? tm.tmHeight : px;
-        e->tm_ascent     = tm.tmAscent > 0 ? tm.tmAscent : (px * 4 / 5);
-        e->tm_ave_char_w = tm.tmAveCharWidth > 0 ? tm.tmAveCharWidth : (px / 2);
-        e->sym_cache     = NULL;
+        int idx = fc->count++;
+        CachedFont* e = &fc->entries[idx];
+        int k;
+        memset(e, 0, sizeof(*e));
+        e->key            = key;
+        e->family         = family;
+        e->px_height      = px;
+        e->weight         = weight;
+        e->italic         = (uint8_t)(italic ? 1 : 0);
+        e->underline      = (uint8_t)(underline ? 1 : 0);
+        e->strike         = (uint8_t)(strike ? 1 : 0);
+        e->hfont          = hf;
+        e->tm_height      = tm.tmHeight > 0 ? tm.tmHeight : px;
+        e->tm_ascent      = tm.tmAscent > 0 ? tm.tmAscent : (px * 4 / 5);
+        e->tm_ave_char_w  = tm.tmAveCharWidth > 0 ? tm.tmAveCharWidth : (px / 2);
+        e->has_widths     = (uint8_t)has_w;
+        e->cjk_uniform    = (uint8_t)cjk_uni;
+        e->is_fixed_ascii = (uint8_t)fixed_ascii;
+        e->cjk_w          = cjk_w;
+        if (has_w) {
+            for (k = 0; k < 95; k++) e->ascii_w[k] = (uint16_t)widths[k];
+            e->ascii_w[95] = 0;
+        }
+        e->sym_cache = NULL;
+        fc->hash_idx[slot] = (int16_t)idx;
         return e;
     }
+}
+
+int cached_font_measure_fast(const CachedFont* cf, const WCHAR* s, int len) {
+    int i, total = 0;
+    if (!cf || !cf->has_widths) return -1;
+    if (len <= 0) return 0;
+    if (cf->is_fixed_ascii) {
+        int fw = (int)cf->ascii_w[0];
+        for (i = 0; i < len; i++) {
+            WCHAR c = s[i];
+            if (c >= 0x20 && c <= 0x7E) {
+                total += fw;
+            } else if (cf->cjk_uniform && c >= 0x4E00 && c <= 0x9FFF) {
+                total += (int)cf->cjk_w;
+            } else {
+                return -1;
+            }
+        }
+        return total;
+    }
+    for (i = 0; i < len; i++) {
+        WCHAR c = s[i];
+        if (c >= 0x20 && c <= 0x7E) {
+            total += (int)cf->ascii_w[c - 0x20];
+        } else if (cf->cjk_uniform && c >= 0x4E00 && c <= 0x9FFF) {
+            total += (int)cf->cjk_w;
+        } else {
+            return -1;
+        }
+    }
+    return total;
 }
 
 int cached_font_needs_math_fb(const CachedFont* cf, HDC hdc, WCHAR c) {

@@ -47,6 +47,8 @@ typedef struct RenderViewState {
     int32_t          hover_link_idx;
     int32_t          hover_copy_blk;
     int32_t          copied_blk;
+    int32_t          hover_diag_blk;
+    int              hover_diag_btn;
     const FindMatch* matches;
     int              match_count;
     int              cur_match;
@@ -61,6 +63,7 @@ typedef struct RenderViewState {
     COLORREF         eyedrop_color;
     int              has_clip;
     RECT             clip_rc;
+    int              is_print; /* 1 = vector Print/PDF mode (pure GDI diagrams, no screen buttons) */
 } RenderViewState;
 
 typedef struct RenderSidebarState {

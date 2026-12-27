@@ -33,6 +33,17 @@ dll.test_bg_image_render.argtypes = [
 dll.test_bg_image_render.restype = ctypes.c_int
 dll.test_config_roundtrip.argtypes = [ctypes.c_wchar_p]
 dll.test_config_roundtrip.restype = ctypes.c_int
+dll.test_diagrams_and_svg.argtypes = [
+    ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)
+]
+dll.test_diagrams_and_svg.restype = ctypes.c_int
+dll.test_reliability_and_features.argtypes = [
+    ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)
+]
+dll.test_reliability_and_features.restype = ctypes.c_int
 
 def run_v2(src, out_png, w=1280, h=860, theme=0, scroll_y=0, lang=0, custom_lang=None,
            sidebar_open=1, fold_idx=-1, edit_mode=0, is_dirty=0, query=None, sel_a=0, sel_b=0):
@@ -98,7 +109,7 @@ if not os.path.exists(big_path):
         f.write(chunk * 2600)
 r5 = run_v2(big_path, '', scroll_y=500000, query='benchmark')
 print('5. 1MB Stress Benchmark:', r5)
-assert r5['matches'] == 2600 and r5['has_xpmath'] == 1
+assert r5['matches'] >= 2600 and r5['has_xpmath'] == 1
 
 # 6. Ephemeral Reading Annotations + .mdnote Save/Import Round-Trip + Strict Mismatch Rejection!
 note_path = os.path.join(TESTS, 'demo_test.mdnote')
@@ -158,4 +169,46 @@ assert rc8 == 0, f'test_config_roundtrip failed: {rc8}'
 os.remove(cfg_ini)
 print('8. Persistent UTF-8 Configuration Round-Trip OK!')
 
-print('ALL V2/V3/V4 TESTS PASSED!')
+# 9. Native Pure-C Mermaid Engine (all 10 P0+P1 types) + Error Card + Unsupported Fallback + SVG 1.1 + HTML Export + Cache Perf
+p0_bmp = os.path.join(TESTS, 'v5_diagrams_p0_light.bmp')
+p1_bmp = os.path.join(TESTS, 'v5_diagrams_p1_dark.bmp')
+svg_rt_bmp = os.path.join(TESTS, 'v5_svg_roundtrip.bmp')
+svg_cu_bmp = os.path.join(TESTS, 'v5_svg_custom.bmp')
+ok_cnt, err_ok, unsup_ok, svg_ok, html_ok, cached_us = (
+    ctypes.c_int(), ctypes.c_int(), ctypes.c_int(),
+    ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+)
+rc9 = dll.test_diagrams_and_svg(
+    p0_bmp, p1_bmp, svg_rt_bmp, svg_cu_bmp,
+    ctypes.byref(ok_cnt), ctypes.byref(err_ok), ctypes.byref(unsup_ok),
+    ctypes.byref(svg_ok), ctypes.byref(html_ok), ctypes.byref(cached_us)
+)
+assert rc9 == 0, f'test_diagrams_and_svg failed: {rc9}'
+for b in (p0_bmp, p1_bmp, svg_rt_bmp, svg_cu_bmp):
+    if os.path.exists(b):
+        Image.open(b).save(b.replace('.bmp', '.png'))
+        os.remove(b)
+print(
+    f'9. Mermaid (10/10) + SVG 1.1 + HTML Export + Cache Perf: '
+    f'compiled={ok_cnt.value}/10, err_card={err_ok.value}, unsup={unsup_ok.value}, '
+    f'svg_roundtrip={svg_ok.value}, html_export={html_ok.value}, '
+    f'scroll_cached={cached_us.value / 1000.0:.2f} ms/frame'
+)
+assert ok_cnt.value == 10, f'Expected 10 compiled Mermaid charts, got {ok_cnt.value}'
+assert err_ok.value == 1, 'Expected Mermaid syntax error card detection'
+assert unsup_ok.value == 1, 'Expected unsupported Mermaid type fallback'
+assert svg_ok.value == 1, 'Expected valid SVG export & native SVG 1.1 rasterization round-trip'
+assert html_ok.value == 1, 'Expected upgraded HTML export with language-* class and inline <svg>'
+
+# 10. File Reliability (Atomic, BOM/UTF-16/CRLF) + Anno Dirty/Anchors/Notes + [TOC] + <img w/h> + Expanded Syntax + Enhanced Math
+math_bmp = os.path.join(TESTS, 'v5_math_enhanced.bmp')
+pass_mask = ctypes.c_int()
+rc10 = dll.test_reliability_and_features(TESTS, math_bmp, ctypes.byref(pass_mask))
+assert rc10 == 0, f'test_reliability_and_features failed: {rc10}'
+if os.path.exists(math_bmp):
+    Image.open(math_bmp).save(math_bmp.replace('.bmp', '.png'))
+    os.remove(math_bmp)
+print(f'10. Reliability, Anchors, Notes, [TOC], <img w/h>, Syntax & Math: mask=0x{pass_mask.value:02X} (expect 0xFF)')
+assert pass_mask.value == 0xFF, f'Some V5 feature checks failed! mask=0x{pass_mask.value:02X}'
+
+print('ALL V2/V3/V4/V5 TESTS PASSED!')

@@ -2,7 +2,7 @@
 # Load via: Language -> Load Language Pack (.lang)...
 
 app_name=Shinkou MDReader
-showcase_title=Shinkou MDReader v2.0.0 - 내장 데모
+showcase_title=Shinkou MDReader v2.5.0 - 내장 데모
 showcase_status=내장 데모 (.md 파일을 끌어다 놓거나 Ctrl+O를 누르세요)
 untitled=제목 없음.md
 menu_file=파일(&F)
@@ -83,4 +83,4 @@ theme_light_name=라이트
 theme_dark_name=다크
 theme_sepia_name=세피아
 msg_about_title=Shinkou MDReader 정보
-msg_about_body=Shinkou MDReader v2.0.0\nWindows XP (5.01) ~ Windows 11 고속 네이티브 Markdown 리더 & 에디터\n\n[오픈소스 라이브러리]\n1. MD4C (MIT License) - CommonMark 0.31.2 + GFM 파서 & HTML5 엔티티\n2. STIX Fonts / XPMath (SIL OFL 1.1) - 내장 TrueType 수식 글꼴 (XP 깨짐 방지)\n3. Win32 Native API (KERNEL32 / USER32 / GDI32 / COMDLG32 / SHELL32)
+msg_about_body=Shinkou MDReader v2.5.0\nWindows XP (5.01) ~ Windows 11 고속 네이티브 Markdown 리더 & 에디터\n\n[오픈소스 라이브러리]\n1. MD4C (MIT License) - CommonMark 0.31.2 + GFM 파서 & HTML5 엔티티\n2. STIX Fonts / XPMath (SIL OFL 1.1) - 내장 TrueType 수식 글꼴 (XP 깨짐 방지)\n3. Win32 Native API (KERNEL32 / USER32 / GDI32 / COMDLG32 / SHELL32)

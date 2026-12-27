@@ -1,4 +1,5 @@
 #include "xp_crt.h"
+#include "svg_render.h"
 
 /* =========================================================================
  * Minimal Zero-CRT Runtime for Windows XP (5.01) through Windows 11
@@ -52,9 +53,20 @@ void __cdecl free(void* p) {
 void* __cdecl memcpy(void* dst, const void* src, size_t n) {
     unsigned char* d = (unsigned char*)dst;
     const unsigned char* s = (const unsigned char*)src;
-    while (n >= 4) {
-        *(unsigned int*)d = *(const unsigned int*)s;
-        d += 4; s += 4; n -= 4;
+    while (n >= sizeof(size_t) * 4) {
+        ((size_t*)d)[0] = ((const size_t*)s)[0];
+        ((size_t*)d)[1] = ((const size_t*)s)[1];
+        ((size_t*)d)[2] = ((const size_t*)s)[2];
+        ((size_t*)d)[3] = ((const size_t*)s)[3];
+        d += sizeof(size_t) * 4;
+        s += sizeof(size_t) * 4;
+        n -= sizeof(size_t) * 4;
+    }
+    while (n >= sizeof(size_t)) {
+        *(size_t*)d = *(const size_t*)s;
+        d += sizeof(size_t);
+        s += sizeof(size_t);
+        n -= sizeof(size_t);
     }
     while (n--) *d++ = *s++;
     return dst;
@@ -76,11 +88,24 @@ void* __cdecl memmove(void* dst, const void* src, size_t n) {
 void* __cdecl memset(void* dst, int c, size_t n) {
     unsigned char* d = (unsigned char*)dst;
     unsigned char v = (unsigned char)c;
-    unsigned int v4 = (unsigned int)v | ((unsigned int)v << 8) |
-                      ((unsigned int)v << 16) | ((unsigned int)v << 24);
-    while (n >= 4) {
-        *(unsigned int*)d = v4;
-        d += 4; n -= 4;
+    size_t vw = (size_t)v;
+    vw |= vw << 8;
+    vw |= vw << 16;
+#if defined(_WIN64)
+    vw |= vw << 32;
+#endif
+    while (n >= sizeof(size_t) * 4) {
+        ((size_t*)d)[0] = vw;
+        ((size_t*)d)[1] = vw;
+        ((size_t*)d)[2] = vw;
+        ((size_t*)d)[3] = vw;
+        d += sizeof(size_t) * 4;
+        n -= sizeof(size_t) * 4;
+    }
+    while (n >= sizeof(size_t)) {
+        *(size_t*)d = vw;
+        d += sizeof(size_t);
+        n -= sizeof(size_t);
     }
     while (n--) *d++ = v;
     return dst;
@@ -354,6 +379,33 @@ int xp_int_to_wstr(int val, WCHAR* out, size_t cap) {
     return i;
 }
 
+int xp_int_to_str(int val, char* out, size_t cap) {
+    char tmp[32];
+    int neg = 0, pos = 0, i = 0;
+    unsigned int u;
+    if (!out || cap == 0) return 0;
+    if (val < 0) {
+        neg = 1;
+        u = (unsigned int)(-(val + 1)) + 1u;
+    } else {
+        u = (unsigned int)val;
+    }
+    if (u == 0) {
+        tmp[pos++] = '0';
+    } else {
+        while (u > 0) {
+            tmp[pos++] = (char)('0' + (u % 10u));
+            u /= 10u;
+        }
+    }
+    if (neg && (size_t)(i + 1) < cap) out[i++] = '-';
+    while (pos > 0 && (size_t)(i + 1) < cap) {
+        out[i++] = tmp[--pos];
+    }
+    out[i] = '\0';
+    return i;
+}
+
 int xp_uint_to_str(unsigned int val, char* out, size_t cap) {
     char tmp[32];
     int pos = 0, i = 0;
@@ -371,6 +423,132 @@ int xp_uint_to_str(unsigned int val, char* out, size_t cap) {
     }
     out[i] = '\0';
     return i;
+}
+
+/* =========================================================================
+ * Pure Integer / Fixed-Point Math (Zero-CRT, IA-32 safe, no float/64-bit div)
+ * ========================================================================= */
+
+int xp_isqrt(int v) {
+    unsigned int n, x, b;
+    if (v <= 0) return 0;
+    n = (unsigned int)v;
+    x = 0;
+    b = 1u << 30;
+    while (b > n) b >>= 2;
+    while (b != 0) {
+        if (n >= x + b) {
+            n -= x + b;
+            x = (x >> 1) + b;
+        } else {
+            x >>= 1;
+        }
+        b >>= 2;
+    }
+    return (int)x;
+}
+
+/* Quarter-wave sine LUT (0..90 deg in 5-deg steps, Q12: 4096 = 1.0) */
+static const uint16_t SIN_Q12_LUT[19] = {
+       0,  357,  711, 1060, 1401, 1731, 2048, 2349, 2633, 2896,
+    3138, 3355, 3547, 3712, 3849, 3956, 4034, 4080, 4096
+};
+
+int xp_sin_q12(int deg10) {
+    int sign = 1;
+    int idx, rem, a, b;
+    deg10 %= 3600;
+    if (deg10 < 0) deg10 += 3600;
+    if (deg10 >= 1800) {
+        deg10 -= 1800;
+        sign = -1;
+    }
+    if (deg10 > 900) {
+        deg10 = 1800 - deg10;
+    }
+    idx = deg10 / 50;
+    rem = deg10 - idx * 50;
+    if (idx >= 18) return sign * 4096;
+    a = (int)SIN_Q12_LUT[idx];
+    b = (int)SIN_Q12_LUT[idx + 1];
+    return sign * (a + ((b - a) * rem + 25) / 50);
+}
+
+int xp_cos_q12(int deg10) {
+    return xp_sin_q12(deg10 + 900);
+}
+
+int xp_atan2_deg10(int dy, int dx) {
+    int ax = dx < 0 ? -dx : dx;
+    int ay = dy < 0 ? -dy : dy;
+    int ang;
+    if (ax == 0 && ay == 0) return 0;
+    if (ax >= ay) {
+        int t = MulDiv(ay, 1024, ax);
+        ang = MulDiv(t, 450 + MulDiv(156, 1024 - t, 1024), 1024);
+    } else {
+        int t = MulDiv(ax, 1024, ay);
+        ang = 900 - MulDiv(t, 450 + MulDiv(156, 1024 - t, 1024), 1024);
+    }
+    if (dx < 0) ang = 1800 - ang;
+    if (dy < 0) ang = -ang;
+    return ang;
+}
+
+int xp_parse_fixed100(const char* s, size_t len, int* out_val, size_t* out_consumed) {
+    size_t i = 0;
+    int neg = 0, any = 0;
+    int whole = 0, frac = 0, fdigits = 0;
+    if (!s || len == 0) return 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+    if (i < len && (s[i] == '-' || s[i] == '+')) {
+        if (s[i] == '-') neg = 1;
+        i++;
+    }
+    while (i < len && s[i] >= '0' && s[i] <= '9') {
+        if (whole < 20000000) whole = whole * 10 + (s[i] - '0');
+        any = 1;
+        i++;
+    }
+    if (i < len && s[i] == '.') {
+        i++;
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            if (fdigits == 0) { frac += (s[i] - '0') * 10; fdigits = 1; }
+            else if (fdigits == 1) { frac += (s[i] - '0'); fdigits = 2; }
+            else if (fdigits == 2) { if (s[i] >= '5') frac++; fdigits = 3; }
+            any = 1;
+            i++;
+        }
+    }
+    if (!any) return 0;
+    /* Optional scientific notation e/E for SVG paths */
+    if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+        size_t sv = i;
+        int eneg = 0, ev = 0, eany = 0;
+        i++;
+        if (i < len && (s[i] == '-' || s[i] == '+')) { if (s[i] == '-') eneg = 1; i++; }
+        while (i < len && s[i] >= '0' && s[i] <= '9') { ev = ev * 10 + (s[i] - '0'); eany = 1; i++; }
+        if (!eany) {
+            i = sv;
+        } else {
+            int val = whole * 100 + frac;
+            int k;
+            if (eneg) {
+                for (k = 0; k < ev && val != 0; k++) val /= 10;
+            } else {
+                for (k = 0; k < ev && val < 200000000; k++) val *= 10;
+            }
+            if (out_val) *out_val = neg ? -val : val;
+            if (out_consumed) *out_consumed = i;
+            return 1;
+        }
+    }
+    {
+        int val = whole * 100 + frac;
+        if (out_val) *out_val = neg ? -val : val;
+        if (out_consumed) *out_consumed = i;
+    }
+    return 1;
 }
 
 /* Dynamic Byte Buffer */
@@ -407,6 +585,12 @@ int xp_buf_append_str(XpBuf* b, const char* s) {
 
 int xp_buf_append_ch(XpBuf* b, char c) {
     return xp_buf_append(b, &c, 1);
+}
+
+int xp_buf_append_int(XpBuf* b, int val) {
+    char tmp[24];
+    int n = xp_int_to_str(val, tmp, sizeof(tmp));
+    return xp_buf_append(b, tmp, (size_t)n);
 }
 
 /* Dynamic Wide Buffer */
@@ -446,12 +630,32 @@ int xp_wbuf_append_ch(XpWBuf* b, WCHAR c) {
 }
 
 int xp_wbuf_append_utf8(XpWBuf* b, const char* utf8, size_t len) {
+    const unsigned char* s = (const unsigned char*)utf8;
+    size_t i = 0;
+    WCHAR* dst;
     int wlen;
     if (len == 0) return 1;
-    wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, (int)len, NULL, 0);
-    if (wlen <= 0) return 1;
+    /* Fast single-pass ASCII path: avoids 2x MultiByteToWideChar syscalls for ASCII tokens/prefix */
+    if (!xp_wbuf_reserve(b, len)) return 0;
+    dst = b->data + b->len;
+    while (i < len) {
+        unsigned char c = s[i];
+        if (c >= 0x80u) break;
+        dst[i] = (WCHAR)c;
+        i++;
+    }
+    b->len += i;
+    if (i == len) {
+        b->data[b->len] = 0;
+        return 1;
+    }
+    wlen = MultiByteToWideChar(CP_UTF8, 0, utf8 + i, (int)(len - i), NULL, 0);
+    if (wlen <= 0) {
+        b->data[b->len] = 0;
+        return 1;
+    }
     if (!xp_wbuf_reserve(b, (size_t)wlen)) return 0;
-    MultiByteToWideChar(CP_UTF8, 0, utf8, (int)len, b->data + b->len, wlen);
+    MultiByteToWideChar(CP_UTF8, 0, utf8 + i, (int)(len - i), b->data + b->len, wlen);
     b->len += (size_t)wlen;
     b->data[b->len] = 0;
     return 1;
@@ -631,6 +835,18 @@ char* xp_read_file_as_utf8(const WCHAR* path, size_t* out_len, XpEncoding* out_e
     return utf8;
 }
 
+int xp_detect_crlf(const char* utf8, size_t len) {
+    size_t i, crlf = 0, lf = 0;
+    if (!utf8 || len == 0) return 0;
+    for (i = 0; i < len && (crlf + lf) < 64; i++) {
+        if (utf8[i] == '\n') {
+            if (i > 0 && utf8[i - 1] == '\r') crlf++;
+            else lf++;
+        }
+    }
+    return (crlf > lf) ? 1 : 0;
+}
+
 int xp_write_file_bytes(const WCHAR* path, const void* data, size_t len) {
     HANDLE hf;
     DWORD written = 0;
@@ -642,8 +858,128 @@ int xp_write_file_bytes(const WCHAR* path, const void* data, size_t len) {
             return 0;
         }
     }
+    FlushFileBuffers(hf);
     CloseHandle(hf);
     return 1;
+}
+
+int xp_write_file_atomic(const WCHAR* path, const void* data, size_t len) {
+    WCHAR tmp[MAX_PATH + 32];
+    size_t plen;
+    HANDLE hf;
+    DWORD written = 0;
+    if (!path || !path[0]) return 0;
+    plen = xp_wcslen(path);
+    if (plen + 16 >= MAX_PATH + 32) {
+        return xp_write_file_bytes(path, data, len);
+    }
+    xp_wcscpy_s(tmp, MAX_PATH + 32, path);
+    xp_wcscat_s(tmp, MAX_PATH + 32, L".shinkou_tmp");
+
+    hf = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        return xp_write_file_bytes(path, data, len);
+    }
+    if (len > 0) {
+        if (!WriteFile(hf, data, (DWORD)len, &written, NULL) || written != (DWORD)len) {
+            CloseHandle(hf);
+            DeleteFileW(tmp);
+            return 0;
+        }
+    }
+    if (!FlushFileBuffers(hf)) {
+        /* Some virtual/network FS ignore FlushFileBuffers; still proceed if write succeeded */
+    }
+    CloseHandle(hf);
+
+    if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return 1;
+    }
+    if (MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+        return 1;
+    }
+    /* Cleanup temporary file; try direct write only if target does not exist or move failed */
+    DeleteFileW(tmp);
+    return xp_write_file_bytes(path, data, len);
+}
+
+int xp_write_file_encoded(const WCHAR* path, const char* utf8, size_t len, XpEncoding enc, int use_crlf) {
+    XpBuf norm;
+    const char* src = utf8 ? utf8 : "";
+    size_t slen = utf8 ? len : 0;
+    int ok = 0;
+
+    xp_buf_init(&norm);
+    if (use_crlf) {
+        size_t i;
+        xp_buf_reserve(&norm, slen + slen / 16 + 16);
+        for (i = 0; i < slen; i++) {
+            if (src[i] == '\n' && (i == 0 || src[i - 1] != '\r')) {
+                if (!xp_buf_append_ch(&norm, '\r')) { xp_buf_free(&norm); return 0; }
+            }
+            if (!xp_buf_append_ch(&norm, src[i])) { xp_buf_free(&norm); return 0; }
+        }
+        src  = norm.data ? norm.data : "";
+        slen = norm.len;
+    }
+
+    if (enc == XP_ENC_UTF8) {
+        ok = xp_write_file_atomic(path, src, slen);
+    } else if (enc == XP_ENC_UTF8_BOM) {
+        XpBuf out;
+        xp_buf_init(&out);
+        if (xp_buf_reserve(&out, slen + 3)) {
+            static const char bom[3] = { (char)0xEF, (char)0xBB, (char)0xBF };
+            xp_buf_append(&out, bom, 3);
+            xp_buf_append(&out, src, slen);
+            ok = xp_write_file_atomic(path, out.data, out.len);
+        }
+        xp_buf_free(&out);
+    } else if (enc == XP_ENC_UTF16_LE || enc == XP_ENC_UTF16_BE) {
+        size_t wlen = 0;
+        WCHAR* wb = xp_utf8_to_wide(src, slen, &wlen);
+        if (wb) {
+            unsigned char* raw = (unsigned char*)xp_malloc(2 + wlen * 2);
+            if (raw) {
+                size_t i;
+                if (enc == XP_ENC_UTF16_LE) {
+                    raw[0] = 0xFF; raw[1] = 0xFE;
+                    if (wlen > 0) memcpy(raw + 2, wb, wlen * 2);
+                } else {
+                    raw[0] = 0xFE; raw[1] = 0xFF;
+                    for (i = 0; i < wlen; i++) {
+                        raw[2 + i * 2]     = (unsigned char)(wb[i] >> 8);
+                        raw[2 + i * 2 + 1] = (unsigned char)(wb[i] & 0xFF);
+                    }
+                }
+                ok = xp_write_file_atomic(path, raw, 2 + wlen * 2);
+                xp_free(raw);
+            }
+            xp_free(wb);
+        }
+    } else if (enc == XP_ENC_ANSI) {
+        size_t wlen = 0;
+        WCHAR* wb = xp_utf8_to_wide(src, slen, &wlen);
+        if (wb) {
+            int alen = (wlen > 0) ? WideCharToMultiByte(CP_ACP, 0, wb, (int)wlen, NULL, 0, NULL, NULL) : 0;
+            if (alen <= 0) {
+                ok = xp_write_file_atomic(path, "", 0);
+            } else {
+                char* ab = (char*)xp_malloc((size_t)alen);
+                if (ab) {
+                    WideCharToMultiByte(CP_ACP, 0, wb, (int)wlen, ab, alen, NULL, NULL);
+                    ok = xp_write_file_atomic(path, ab, (size_t)alen);
+                    xp_free(ab);
+                }
+            }
+            xp_free(wb);
+        }
+    } else {
+        ok = xp_write_file_atomic(path, src, slen);
+    }
+
+    xp_buf_free(&norm);
+    return ok;
 }
 
 const WCHAR* xp_encoding_name(XpEncoding enc) {
@@ -872,8 +1208,17 @@ typedef struct XpGdiplusStartupInput {
 
 typedef int (WINAPI *PFN_GdiplusStartup)(ULONG_PTR*, const XpGdiplusStartupInput*, void*);
 typedef void (WINAPI *PFN_GdiplusShutdown)(ULONG_PTR);
+typedef struct XpGuid {
+    uint32_t d1;
+    uint16_t d2;
+    uint16_t d3;
+    uint8_t  d4[8];
+} XpGuid;
+
 typedef int (WINAPI *PFN_GdipCreateBitmapFromFile)(const WCHAR*, void**);
 typedef int (WINAPI *PFN_GdipCreateHBITMAPFromBitmap)(void*, HBITMAP*, DWORD);
+typedef int (WINAPI *PFN_GdipCreateBitmapFromHBITMAP)(HBITMAP, HPALETTE, void**);
+typedef int (WINAPI *PFN_GdipSaveImageToFile)(void*, const WCHAR*, const XpGuid*, const void*);
 typedef int (WINAPI *PFN_GdipGetImageWidth)(void*, UINT*);
 typedef int (WINAPI *PFN_GdipGetImageHeight)(void*, UINT*);
 typedef int (WINAPI *PFN_GdipDisposeImage)(void*);
@@ -883,6 +1228,8 @@ static ULONG_PTR                       g_gdipToken = 0;
 static PFN_GdiplusShutdown             g_pfnGdipShutdown = NULL;
 static PFN_GdipCreateBitmapFromFile    g_pfnGdipFromFile = NULL;
 static PFN_GdipCreateHBITMAPFromBitmap g_pfnGdipToHBitmap = NULL;
+static PFN_GdipCreateBitmapFromHBITMAP g_pfnGdipFromHBitmap = NULL;
+static PFN_GdipSaveImageToFile         g_pfnGdipSaveFile = NULL;
 static PFN_GdipGetImageWidth           g_pfnGdipWidth = NULL;
 static PFN_GdipGetImageHeight          g_pfnGdipHeight = NULL;
 static PFN_GdipDisposeImage            g_pfnGdipDispose = NULL;
@@ -922,11 +1269,13 @@ void xp_img_init(void) {
     if (!g_hGdip) return;
     pfnStart          = (PFN_GdiplusStartup)GetProcAddress(g_hGdip, "GdiplusStartup");
     g_pfnGdipShutdown = (PFN_GdiplusShutdown)GetProcAddress(g_hGdip, "GdiplusShutdown");
-    g_pfnGdipFromFile = (PFN_GdipCreateBitmapFromFile)GetProcAddress(g_hGdip, "GdipCreateBitmapFromFile");
-    g_pfnGdipToHBitmap= (PFN_GdipCreateHBITMAPFromBitmap)GetProcAddress(g_hGdip, "GdipCreateHBITMAPFromBitmap");
-    g_pfnGdipWidth    = (PFN_GdipGetImageWidth)GetProcAddress(g_hGdip, "GdipGetImageWidth");
-    g_pfnGdipHeight   = (PFN_GdipGetImageHeight)GetProcAddress(g_hGdip, "GdipGetImageHeight");
-    g_pfnGdipDispose  = (PFN_GdipDisposeImage)GetProcAddress(g_hGdip, "GdipDisposeImage");
+    g_pfnGdipFromFile    = (PFN_GdipCreateBitmapFromFile)GetProcAddress(g_hGdip, "GdipCreateBitmapFromFile");
+    g_pfnGdipToHBitmap   = (PFN_GdipCreateHBITMAPFromBitmap)GetProcAddress(g_hGdip, "GdipCreateHBITMAPFromBitmap");
+    g_pfnGdipFromHBitmap = (PFN_GdipCreateBitmapFromHBITMAP)GetProcAddress(g_hGdip, "GdipCreateBitmapFromHBITMAP");
+    g_pfnGdipSaveFile    = (PFN_GdipSaveImageToFile)GetProcAddress(g_hGdip, "GdipSaveImageToFile");
+    g_pfnGdipWidth       = (PFN_GdipGetImageWidth)GetProcAddress(g_hGdip, "GdipGetImageWidth");
+    g_pfnGdipHeight      = (PFN_GdipGetImageHeight)GetProcAddress(g_hGdip, "GdipGetImageHeight");
+    g_pfnGdipDispose     = (PFN_GdipDisposeImage)GetProcAddress(g_hGdip, "GdipDisposeImage");
     if (!pfnStart || !g_pfnGdipFromFile || !g_pfnGdipToHBitmap ||
         !g_pfnGdipWidth || !g_pfnGdipHeight || !g_pfnGdipDispose) {
         FreeLibrary(g_hGdip);
@@ -969,9 +1318,16 @@ void xp_img_shutdown(void) {
 
 HBITMAP xp_img_load_file(const WCHAR* path, int* out_w, int* out_h) {
     HBITMAP hbmp = NULL;
+    size_t plen;
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
     if (!path || !path[0]) return NULL;
+
+    /* Native Pure-C SVG 1.1 vector image loader (XP 5.01 ~ Win11!) */
+    plen = xp_wcslen(path);
+    if (plen >= 4 && xp_wcsicmp(path + plen - 4, L".svg") == 0) {
+        return svg_load_file_to_bitmap(path, out_w, out_h);
+    }
 
     if (g_hGdip && g_pfnGdipFromFile) {
         void* gpBmp = NULL;
@@ -1000,6 +1356,131 @@ HBITMAP xp_img_load_file(const WCHAR* path, int* out_w, int* out_h) {
         }
     }
     return hbmp;
+}
+
+HMODULE xp_img_gdip_module(void) {
+    return (g_hGdip && g_gdipToken) ? g_hGdip : NULL;
+}
+
+int xp_img_save_bmp(HDC hdc, HBITMAP hbmp, int w, int h, const WCHAR* path) {
+    BITMAPINFO bi;
+    int stride;
+    DWORD img_sz;
+    unsigned char* buf;
+    BITMAPFILEHEADER fh;
+    XpBuf out;
+    int ok = 0;
+
+    if (!hbmp || w <= 0 || h <= 0 || !path || !path[0]) return 0;
+    stride = ((w * 3 + 3) & ~3);
+    img_sz = (DWORD)stride * (DWORD)h;
+    buf = (unsigned char*)xp_malloc(img_sz);
+    if (!buf) return 0;
+
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = w;
+    bi.bmiHeader.biHeight      = h;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 24;
+    bi.bmiHeader.biCompression = BI_RGB;
+
+    if (GetDIBits(hdc, hbmp, 0, (UINT)h, buf, &bi, DIB_RGB_COLORS) > 0) {
+        memset(&fh, 0, sizeof(fh));
+        fh.bfType    = 0x4D42;
+        fh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+        fh.bfSize    = fh.bfOffBits + img_sz;
+
+        xp_buf_init(&out);
+        if (xp_buf_reserve(&out, fh.bfSize)) {
+            xp_buf_append(&out, (const char*)&fh, sizeof(fh));
+            xp_buf_append(&out, (const char*)&bi.bmiHeader, sizeof(BITMAPINFOHEADER));
+            xp_buf_append(&out, (const char*)buf, img_sz);
+            ok = xp_write_file_atomic(path, out.data, out.len);
+        }
+        xp_buf_free(&out);
+    }
+    xp_free(buf);
+    return ok;
+}
+
+int xp_img_save_png(HDC hdc, HBITMAP hbmp, int w, int h, const WCHAR* path) {
+    /* Standard GDI+ PNG encoder CLSID: {557CF406-1A04-11D3-9A73-0000F81EF32E} */
+    static const XpGuid CLSID_PNG = {
+        0x557CF406u, 0x1A04u, 0x11D3u, { 0x9Au, 0x73u, 0x00u, 0x00u, 0xF8u, 0x1Eu, 0xF3u, 0x2Eu }
+    };
+    /* Standard GDI+ JPEG encoder CLSID: {557CF401-1A04-11D3-9A73-0000F81EF32E} */
+    static const XpGuid CLSID_JPG = {
+        0x557CF401u, 0x1A04u, 0x11D3u, { 0x9Au, 0x73u, 0x00u, 0x00u, 0xF8u, 0x1Eu, 0xF3u, 0x2Eu }
+    };
+    if (!hbmp || w <= 0 || h <= 0 || !path || !path[0]) return 0;
+    if (g_hGdip && g_gdipToken && g_pfnGdipFromHBitmap && g_pfnGdipSaveFile && g_pfnGdipDispose) {
+        void* gpBmp = NULL;
+        if (g_pfnGdipFromHBitmap(hbmp, NULL, &gpBmp) == 0 && gpBmp) {
+            size_t plen = xp_wcslen(path);
+            const XpGuid* enc = &CLSID_PNG;
+            int status;
+            if ((plen >= 4 && xp_wcsicmp(path + plen - 4, L".jpg") == 0) ||
+                (plen >= 5 && xp_wcsicmp(path + plen - 5, L".jpeg") == 0)) {
+                enc = &CLSID_JPG;
+            }
+            status = g_pfnGdipSaveFile(gpBmp, path, enc, NULL);
+            g_pfnGdipDispose(gpBmp);
+            if (status == 0) return 1;
+        }
+    }
+    return xp_img_save_bmp(hdc, hbmp, w, h, path);
+}
+
+int xp_img_copy_clipboard(HWND hwnd, HDC hdc, HBITMAP hbmp, int w, int h) {
+    BITMAPINFO bi;
+    int stride;
+    DWORD img_sz, total_sz;
+    HGLOBAL hMem;
+    unsigned char* dst;
+
+    if (!hbmp || w <= 0 || h <= 0) return 0;
+    stride = ((w * 3 + 3) & ~3);
+    img_sz = (DWORD)stride * (DWORD)h;
+    total_sz = (DWORD)sizeof(BITMAPINFOHEADER) + img_sz;
+
+    hMem = GlobalAlloc(GMEM_MOVEABLE, total_sz);
+    if (!hMem) return 0;
+    dst = (unsigned char*)GlobalLock(hMem);
+    if (!dst) {
+        GlobalFree(hMem);
+        return 0;
+    }
+
+    memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = w;
+    bi.bmiHeader.biHeight      = h;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 24;
+    bi.bmiHeader.biCompression = BI_RGB;
+    bi.bmiHeader.biSizeImage   = img_sz;
+
+    memcpy(dst, &bi.bmiHeader, sizeof(BITMAPINFOHEADER));
+    if (GetDIBits(hdc, hbmp, 0, (UINT)h, dst + sizeof(BITMAPINFOHEADER), &bi, DIB_RGB_COLORS) <= 0) {
+        GlobalUnlock(hMem);
+        GlobalFree(hMem);
+        return 0;
+    }
+    GlobalUnlock(hMem);
+
+    if (!OpenClipboard(hwnd)) {
+        GlobalFree(hMem);
+        return 0;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_DIB, hMem)) {
+        GlobalFree(hMem);
+        CloseClipboard();
+        return 0;
+    }
+    CloseClipboard();
+    return 1;
 }
 
 /* =========================================================================

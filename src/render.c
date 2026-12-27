@@ -1,5 +1,6 @@
 #include "render.h"
 #include "math_render.h"
+#include "diagram/diagram.h"
 
 static void render_anno_strokes(HDC hdc, int view_w, int view_h,
                                 int clip_top, int clip_bot,
@@ -782,6 +783,8 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
     uint32_t li;
     int code_pad = font_scale_px(fc, 4);
     int log_px = H_SIZES[(heading_level >= 1 && heading_level <= 6) ? heading_level : 0];
+    HFONT cur_hf = NULL;
+    HGDIOBJ saved_hf = NULL;
 
     for (li = 0; li < line_count; li++) {
         const LayoutLine* ln = &lo->lines[line_start + li];
@@ -814,15 +817,18 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                     draw_frame_rect(hdc, sx, iy, seg->w, seg->h, th->tbl_border);
                 } else {
                     const CachedFont* cf = font_cache_for_run(fc, hdc, RUN_ITALIC, 0, 1);
-                    HGDIOBJ of = SelectObject(hdc, cf->hfont);
                     RECT trc = { sx + font_scale_px(fc, 8), iy, sx + seg->w - font_scale_px(fc, 6), iy + seg->h };
                     WCHAR label[128];
+                    if (cur_hf != cf->hfont) {
+                        HGDIOBJ prev = SelectObject(hdc, cf->hfont);
+                        if (!saved_hf) saved_hf = prev;
+                        cur_hf = cf->hfont;
+                    }
                     draw_round_box(hdc, sx, iy, seg->w, seg->h, 5, th->code_bg, th->code_border);
                     SetTextColor(hdc, th->fg_muted);
                     xp_wcscpy_s(label, 128, L"[IMG] ");
                     xp_wcscat_s(label, 128, doc->pool.data + im->alt_off);
                     DrawTextW(hdc, label, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                    SelectObject(hdc, of);
                 }
                 continue;
             }
@@ -837,16 +843,19 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                 int top_y   = ly + ln->baseline - seg->ascent;
                 COLORREF fg = (seg->style & RUN_LINK) ? th->link : th->math_fg;
 
+                /* Binary search O(log M) for find matches intersecting math segment */
                 if (st->matches && st->match_count > 0) {
-                    int m;
+                    int lo_m = 0, hi_m = st->match_count, m;
                     uint32_t seg_end = seg->flat_pos + seg->text_len;
-                    for (m = 0; m < st->match_count; m++) {
-                        if (st->matches[m].flat_start + st->matches[m].flat_len > seg->flat_pos &&
-                            st->matches[m].flat_start < seg_end) {
-                            fill_solid(hdc, sx, top_y, seg->w, seg->h,
-                                       (m == st->cur_match) ? th->find_cur_bg : th->find_bg);
-                            break;
-                        }
+                    while (lo_m < hi_m) {
+                        int mid = lo_m + (hi_m - lo_m) / 2;
+                        if (st->matches[mid].flat_start + st->matches[mid].flat_len <= seg->flat_pos) lo_m = mid + 1;
+                        else hi_m = mid;
+                    }
+                    for (m = lo_m; m < st->match_count && st->matches[m].flat_start < seg_end; m++) {
+                        fill_solid(hdc, sx, top_y, seg->w, seg->h,
+                                   (m == st->cur_match) ? th->find_cur_bg : th->find_bg);
+                        break;
                     }
                 }
 
@@ -864,6 +873,11 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                     }
                 }
 
+                if (saved_hf) {
+                    SelectObject(hdc, saved_hf);
+                    saved_hf = NULL;
+                    cur_hf = NULL;
+                }
                 math_draw(hdc, fc, txt, seg->text_len, sx + pad_x, ly + ln->baseline, math_px, is_disp, fg);
 
                 if (st->has_selection && st->sel_start != st->sel_end) {
@@ -883,11 +897,16 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                 const CachedFont* cf = font_cache_for_run(fc, hdc,
                                                           eff_style | (hover_link ? RUN_UNDERLINE : 0),
                                                           heading_level, 0);
-                HGDIOBJ of = SelectObject(hdc, cf->hfont);
                 int pad = (seg->style & (RUN_CODE | RUN_KBD)) ? code_pad : 0;
                 int ty = ly + ln->baseline - cf->tm_ascent;
                 const WCHAR* txt = doc->pool.data + seg->text_off;
                 COLORREF fg = th->fg;
+
+                if (cur_hf != cf->hfont) {
+                    HGDIOBJ prev = SelectObject(hdc, cf->hfont);
+                    if (!saved_hf) saved_hf = prev;
+                    cur_hf = cf->hfont;
+                }
 
                 if (seg->style & RUN_SUP) ty -= cf->tm_height / 3;
                 else if (seg->style & RUN_SUB) ty += cf->tm_height / 4;
@@ -923,11 +942,10 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
 
                 draw_text_overlays(hdc, txt, seg->text_len, seg->flat_pos,
                                    sx + pad, ty, cf->tm_height, th, st, 0);
-
-                SelectObject(hdc, of);
             }
         }
     }
+    if (saved_hf) SelectObject(hdc, saved_hf);
 }
 
 void render_eyedropper_rect(int view_w, int view_h, int scroll_w,
@@ -979,6 +997,102 @@ void render_eyedropper_badge(HDC hdc, int view_w, int view_h, int scroll_w,
     trc.bottom = brc.bottom;
     DrawTextW(hdc, hex, 7, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SelectObject(hdc, of);
+}
+
+/* Color-batched syntax line painter using ExtTextOutW(..., lpDx):
+ * groups all tokens sharing the same syntax color into a single Win32 GDI call (~4-5/line vs ~28!). */
+static void render_code_line_highlighted(HDC hdc, const CachedFont* cf, const Theme* th,
+                                         SynLang lang, const WCHAR* txt, uint32_t text_len,
+                                         uint8_t start_state, int code_x, int ty, int x_right) {
+    SynSpan spans[128];
+    int span_x[128], span_w[128];
+    uint8_t st_copy = start_state;
+    int sc = syn_tokenize_line(lang, txt, text_len, &st_copy, spans, 128);
+    uint32_t col_mask = 0;
+    int cx = code_x;
+    int vis_sc = 0;
+    int all_fast = cf->has_widths ? 1 : 0;
+    int k;
+
+    for (k = 0; k < sc; k++) {
+        const WCHAR* tok = txt + spans[k].start;
+        int tlen = (int)spans[k].len;
+        int tw = all_fast ? cached_font_measure_fast(cf, tok, tlen) : -1;
+        uint8_t tt = spans[k].type;
+        if (tt >= 12) tt = SYN_NORMAL;
+        if (tw < 0) {
+            SIZE ssz = { 0, 0 };
+            all_fast = 0;
+            GetTextExtentPoint32W(hdc, tok, tlen, &ssz);
+            tw = ssz.cx;
+        }
+        span_x[k] = cx;
+        span_w[k] = tw;
+        if (tlen > 0) {
+            int j, has_vis = 0;
+            for (j = 0; j < tlen; j++) {
+                if (tok[j] != L' ') { has_vis = 1; break; }
+            }
+            if (has_vis) col_mask |= (1u << tt);
+        }
+        cx += tw;
+        vis_sc = k + 1;
+        if (cx > x_right) break;
+    }
+
+    if (all_fast && text_len <= 256) {
+        WCHAR bch[256];
+        INT   bdx[256];
+        int tt;
+        for (tt = 0; tt < 12; tt++) {
+            int out_n = 0, bx = 0, cur_x = 0;
+            if (!(col_mask & (1u << tt))) continue;
+            for (k = 0; k < vis_sc; k++) {
+                uint8_t stt = spans[k].type;
+                const WCHAR* tok;
+                int tlen, j, has_vis = 0;
+                if (stt >= 12) stt = SYN_NORMAL;
+                if ((int)stt != tt) continue;
+                tok = txt + spans[k].start;
+                tlen = (int)spans[k].len;
+                for (j = 0; j < tlen; j++) {
+                    if (tok[j] != L' ') { has_vis = 1; break; }
+                }
+                if (!has_vis) continue;
+                if (out_n + tlen > 256) break;
+                if (out_n == 0) {
+                    bx = span_x[k];
+                    cur_x = bx;
+                } else {
+                    bdx[out_n - 1] += (span_x[k] - cur_x);
+                    cur_x = span_x[k];
+                }
+                for (j = 0; j < tlen; j++) {
+                    WCHAR ch = tok[j];
+                    int cw = (ch >= 0x20 && ch <= 0x7E) ? (int)cf->ascii_w[ch - 0x20] : (int)cf->cjk_w;
+                    bch[out_n] = ch;
+                    bdx[out_n] = cw;
+                    out_n++;
+                }
+                cur_x += span_w[k];
+            }
+            if (out_n > 0) {
+                SetTextColor(hdc, th->syn_colors[tt]);
+                ExtTextOutW(hdc, bx, ty, 0, NULL, bch, (UINT)out_n, bdx);
+            }
+        }
+    } else {
+        for (k = 0; k < vis_sc; k++) {
+            uint8_t tt = spans[k].type;
+            const WCHAR* tok = txt + spans[k].start;
+            int tlen = (int)spans[k].len;
+            if (tt >= 12) tt = SYN_NORMAL;
+            if (tt != SYN_NORMAL || tlen > 1 || tok[0] != L' ') {
+                SetTextColor(hdc, th->syn_colors[tt]);
+                ExtTextOutW(hdc, span_x[k], ty, 0, NULL, tok, (UINT)tlen, NULL);
+            }
+        }
+    }
 }
 
 void render_document(HDC hdc, int view_w, int view_h,
@@ -1187,7 +1301,7 @@ void render_document(HDC hdc, int view_w, int view_h,
                     ExtTextOutW(hdc, lb->x_left + font_scale_px(fc, 12),
                                 top + (hdr_h - hf->tm_height) / 2, 0, NULL, lang, (UINT)llen, NULL);
 
-                    {
+                    if (!st->is_print) {
                         RECT brc = lb->copy_btn_rc;
                         int is_hover  = (st->hover_copy_blk == (int32_t)lb->doc_block_idx);
                         int is_copied = (st->copied_blk == (int32_t)lb->doc_block_idx);
@@ -1217,36 +1331,25 @@ void render_document(HDC hdc, int view_w, int view_h,
                         const WCHAR* txt = doc->pool.data + cl->text_off;
                         int ty = ly + ln->baseline - cf->tm_ascent;
                         WCHAR lnum[16];
-                        SIZE nsz = {0, 0};
-
-                        xp_int_to_wstr(ln->code_line_num, lnum, 16);
-                        GetTextExtentPoint32W(hdc, lnum, (int)xp_wcslen(lnum), &nsz);
+                        int lnum_len = xp_int_to_wstr(ln->code_line_num, lnum, 16);
+                        int lnum_w = cached_font_measure_fast(cf, lnum, lnum_len);
+                        if (lnum_w < 0) {
+                            SIZE nsz = {0, 0};
+                            GetTextExtentPoint32W(hdc, lnum, lnum_len, &nsz);
+                            lnum_w = nsz.cx;
+                        }
                         SetTextColor(hdc, th->code_gutter_fg);
-                        ExtTextOutW(hdc, lb->x_left + lb->code_gutter_w - nsz.cx - font_scale_px(fc, 8),
-                                    ty, 0, NULL, lnum, (UINT)xp_wcslen(lnum), NULL);
+                        ExtTextOutW(hdc, lb->x_left + lb->code_gutter_w - lnum_w - font_scale_px(fc, 8),
+                                    ty, 0, NULL, lnum, (UINT)lnum_len, NULL);
 
                         draw_text_overlays(hdc, txt, cl->text_len, ln->flat_pos,
                                            code_x, ty, cf->tm_height, th, st, 1);
 
                         if (cl->text_len > 0) {
                             if (db->syn_lang != SYN_LANG_NONE) {
-                                SynSpan spans[128];
-                                uint8_t st_copy = cl->start_state;
-                                int sc = syn_tokenize_line((SynLang)db->syn_lang, txt, cl->text_len, &st_copy, spans, 128);
-                                int cx = code_x;
-                                int k;
-                                for (k = 0; k < sc; k++) {
-                                    SIZE ssz = {0, 0};
-                                    uint8_t tt = spans[k].type;
-                                    if (tt >= 12) tt = SYN_NORMAL;
-                                    SetTextColor(hdc, th->syn_colors[tt]);
-                                    ExtTextOutW(hdc, cx, ty, 0, NULL, txt + spans[k].start, (UINT)spans[k].len, NULL);
-                                    if (k + 1 < sc) {
-                                        GetTextExtentPoint32W(hdc, txt + spans[k].start, (int)spans[k].len, &ssz);
-                                        cx += ssz.cx;
-                                        if (cx > lb->x_right) break;
-                                    }
-                                }
+                                render_code_line_highlighted(hdc, cf, th, (SynLang)db->syn_lang,
+                                                             txt, cl->text_len, cl->start_state,
+                                                             code_x, ty, lb->x_right);
                             } else {
                                 SetTextColor(hdc, th->fg);
                                 ExtTextOutW(hdc, code_x, ty, 0, NULL, txt, (UINT)cl->text_len, NULL);
@@ -1255,6 +1358,171 @@ void render_document(HDC hdc, int view_w, int view_h,
 
                         draw_text_overlays(hdc, txt, cl->text_len, ln->flat_pos,
                                            code_x, ty, cf->tm_height, th, st, 0);
+                    }
+                }
+                RestoreDC(hdc, saved);
+            } else if (db->type == BLK_DIAGRAM) {
+                const CachedFont* cf = font_cache_get(fc, hdc, 1, 13, 0, 0, 0, 0);
+                const CachedFont* hf = font_cache_get(fc, hdc, 0, 12, 1, 0, 0, 0);
+                const WCHAR* lang_s  = (db->extra_len > 0) ? (doc->pool.data + db->extra_off) : L"mermaid";
+                const WCHAR* src_s   = (db->diag_src_len > 0) ? (doc->pool.data + db->diag_src_off) : L"";
+                const DiagScene* sc  = diagram_cache_get(lang_s, db->extra_len, src_s, db->diag_src_len, th, hdc, fc);
+                DiagTheme dth;
+                int bw = lb->x_right - lb->x_left;
+                int bh = bot - top;
+                int hdr_h = lb->code_header_h;
+                int saved = SaveDC(hdc);
+
+                diagram_theme_from_app(&dth, th);
+                draw_round_box(hdc, lb->x_left, top, bw, bh, 6, th->code_bg, th->code_border);
+                fill_solid(hdc, lb->x_left + 1, top + 1, bw - 2, hdr_h - 1, th->code_hdr_bg);
+                draw_line(hdc, lb->x_left, top + hdr_h, lb->x_right, top + hdr_h, 1, th->code_border);
+
+                /* Header title + toolbar buttons ([Zoom] [SVG] [Source/Graph] [Copy]) */
+                {
+                    HGDIOBJ of = SelectObject(hdc, hf->hfont);
+                    const WCHAR* title = diagram_type_name((DiagramType)db->diag_type);
+                    int is_blk_hover = (st->hover_diag_blk == (int32_t)lb->doc_block_idx);
+                    SetTextColor(hdc, th->link);
+                    ExtTextOutW(hdc, lb->x_left + font_scale_px(fc, 12),
+                                top + (hdr_h - hf->tm_height) / 2, 0, NULL, title, (UINT)xp_wcslen(title), NULL);
+
+                    /* [Copy] button */
+                    if (!st->is_print) {
+                        RECT brc = lb->copy_btn_rc;
+                        int is_h = (st->hover_copy_blk == (int32_t)lb->doc_block_idx);
+                        int is_c = (st->copied_blk == (int32_t)lb->doc_block_idx);
+                        const WCHAR* blbl = is_c ? i18n_get(STR_CODE_COPIED) : i18n_get(STR_CODE_COPY);
+                        brc.top -= st->scroll_y; brc.bottom -= st->scroll_y;
+                        draw_round_box(hdc, brc.left, brc.top, brc.right - brc.left, brc.bottom - brc.top, 4,
+                                       is_h ? th->code_btn_hover : th->code_btn_bg, th->code_border);
+                        SetTextColor(hdc, is_c ? th->admon_title[ADMON_TIP] : th->fg);
+                        DrawTextW(hdc, blbl, -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    }
+                    /* [Source / Graph] toggle button */
+                    if (!st->is_print && lb->diag_btn_src_rc.right > lb->diag_btn_src_rc.left) {
+                        RECT brc = lb->diag_btn_src_rc;
+                        int is_h = is_blk_hover && (st->hover_diag_btn == DIAG_BTN_SOURCE);
+                        const WCHAR* blbl = db->diag_show_source ? i18n_get(STR_DIAG_VIEW_GRAPH) : i18n_get(STR_DIAG_VIEW_SOURCE);
+                        brc.top -= st->scroll_y; brc.bottom -= st->scroll_y;
+                        draw_round_box(hdc, brc.left, brc.top, brc.right - brc.left, brc.bottom - brc.top, 4,
+                                       is_h ? th->code_btn_hover : th->code_btn_bg, th->code_border);
+                        SetTextColor(hdc, th->fg);
+                        DrawTextW(hdc, blbl, -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    }
+                    /* [SVG] button */
+                    if (!st->is_print && lb->diag_btn_svg_rc.right > lb->diag_btn_svg_rc.left) {
+                        RECT brc = lb->diag_btn_svg_rc;
+                        int is_h = is_blk_hover && (st->hover_diag_btn == DIAG_BTN_SVG);
+                        const WCHAR* blbl = i18n_get(STR_DIAG_EXPORT_SVG);
+                        brc.top -= st->scroll_y; brc.bottom -= st->scroll_y;
+                        draw_round_box(hdc, brc.left, brc.top, brc.right - brc.left, brc.bottom - brc.top, 4,
+                                       is_h ? th->code_btn_hover : th->code_btn_bg, th->code_border);
+                        SetTextColor(hdc, th->fg);
+                        DrawTextW(hdc, blbl, -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    }
+                    /* [Zoom] viewer button */
+                    if (!st->is_print && lb->diag_btn_zoom_rc.right > lb->diag_btn_zoom_rc.left) {
+                        RECT brc = lb->diag_btn_zoom_rc;
+                        int is_h = is_blk_hover && (st->hover_diag_btn == DIAG_BTN_ZOOM);
+                        const WCHAR* blbl = i18n_get(STR_DIAG_ZOOM_VIEWER);
+                        brc.top -= st->scroll_y; brc.bottom -= st->scroll_y;
+                        draw_round_box(hdc, brc.left, brc.top, brc.right - brc.left, brc.bottom - brc.top, 4,
+                                       is_h ? th->code_btn_hover : th->code_btn_bg, th->code_border);
+                        SetTextColor(hdc, th->link);
+                        DrawTextW(hdc, blbl, -1, &brc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    }
+                    SelectObject(hdc, of);
+                }
+
+                IntersectClipRect(hdc, lb->x_left + 1, top + hdr_h + 1, lb->x_right - 1, bot - 1);
+
+                if (lb->diag_mode == 0 && sc && !sc->has_error && !sc->unsupported) {
+                    if (st->is_print) {
+                        diagram_render_hdc(hdc, sc, &dth, fc,
+                                           lb->diag_draw_x, lb->diag_draw_y - st->scroll_y,
+                                           lb->diag_draw_w, lb->diag_draw_h, 1);
+                    } else {
+                        diagram_render_cached_hdc(hdc, sc, &dth, fc,
+                                                  lb->diag_draw_x, lb->diag_draw_y - st->scroll_y,
+                                                  lb->diag_draw_w, lb->diag_draw_h);
+                    }
+                } else {
+                    int body_top = top + hdr_h;
+                    if (lb->diag_banner_h > 0) {
+                        HGDIOBJ of = SelectObject(hdc, hf->hfont);
+                        int adm = (lb->diag_mode == 2) ? ADMON_CAUTION : ADMON_WARNING;
+                        fill_solid(hdc, lb->x_left + 1, body_top, bw - 2, lb->diag_banner_h, th->admon_bg[adm]);
+                        draw_line(hdc, lb->x_left + 1, body_top + lb->diag_banner_h - 1,
+                                  lb->x_right - 1, body_top + lb->diag_banner_h - 1, 1, th->admon_bar[adm]);
+                        SetTextColor(hdc, th->admon_title[adm]);
+                        if (lb->diag_mode == 2 && sc) {
+                            WCHAR hdr[128], n1[16], n2[16];
+                            xp_int_to_wstr(sc->error_line, n1, 16);
+                            xp_int_to_wstr(sc->error_col, n2, 16);
+                            xp_wcscpy_s(hdr, 128, i18n_get(STR_DIAG_PARSE_ERR));
+                            xp_wcscat_s(hdr, 128, L" (L");
+                            xp_wcscat_s(hdr, 128, n1);
+                            xp_wcscat_s(hdr, 128, L":C");
+                            xp_wcscat_s(hdr, 128, n2);
+                            xp_wcscat_s(hdr, 128, L")");
+                            ExtTextOutW(hdc, lb->x_left + font_scale_px(fc, 12), body_top + font_scale_px(fc, 6),
+                                        0, NULL, hdr, (UINT)xp_wcslen(hdr), NULL);
+                            SetTextColor(hdc, th->fg);
+                            ExtTextOutW(hdc, lb->x_left + font_scale_px(fc, 12),
+                                        body_top + hf->tm_height + font_scale_px(fc, 8),
+                                        0, NULL, sc->error_msg, (UINT)xp_wcslen(sc->error_msg), NULL);
+                        } else {
+                            const WCHAR* umsg = i18n_get(STR_DIAG_UNSUPPORTED);
+                            ExtTextOutW(hdc, lb->x_left + font_scale_px(fc, 12),
+                                        body_top + (lb->diag_banner_h - hf->tm_height) / 2,
+                                        0, NULL, umsg, (UINT)xp_wcslen(umsg), NULL);
+                        }
+                        SelectObject(hdc, of);
+                        body_top += lb->diag_banner_h;
+                    }
+
+                    /* Render raw source lines (with line numbers + optional error line tint) */
+                    draw_line(hdc, lb->x_left + lb->code_gutter_w, body_top,
+                              lb->x_left + lb->code_gutter_w, bot - 1, 1, th->code_border);
+                    SelectObject(hdc, cf->hfont);
+                    {
+                        int code_x = lb->x_left + lb->code_gutter_w + font_scale_px(fc, 10);
+                        uint32_t li;
+                        for (li = 0; li < lb->line_count; li++) {
+                            const LayoutLine* ln = &lo->lines[lb->line_start + li];
+                            int ly = ln->y - st->scroll_y;
+                            if (ly + ln->height < cy0 - 4) continue;
+                            if (ly > cy1 + 4) break;
+                            if (ln->code_line_idx < 0) continue;
+                            if (lb->diag_mode == 2 && ln->code_line_num == lb->diag_error_line) {
+                                fill_solid(hdc, lb->x_left + 1, ly, bw - 2, ln->height, th->admon_bg[ADMON_CAUTION]);
+                            }
+                            {
+                                const DocCodeLine* cl = &doc->code_lines[ln->code_line_idx];
+                                const WCHAR* txt = doc->pool.data + cl->text_off;
+                                int ty = ly + ln->baseline - cf->tm_ascent;
+                                WCHAR lnum[16];
+                                int lnum_len = xp_int_to_wstr(ln->code_line_num, lnum, 16);
+                                int lnum_w = cached_font_measure_fast(cf, lnum, lnum_len);
+                                if (lnum_w < 0) {
+                                    SIZE nsz = { 0, 0 };
+                                    GetTextExtentPoint32W(hdc, lnum, lnum_len, &nsz);
+                                    lnum_w = nsz.cx;
+                                }
+                                SetTextColor(hdc, th->code_gutter_fg);
+                                ExtTextOutW(hdc, lb->x_left + lb->code_gutter_w - lnum_w - font_scale_px(fc, 8),
+                                            ty, 0, NULL, lnum, (UINT)lnum_len, NULL);
+                                draw_text_overlays(hdc, txt, cl->text_len, ln->flat_pos,
+                                                   code_x, ty, cf->tm_height, th, st, 1);
+                                if (cl->text_len > 0) {
+                                    SetTextColor(hdc, th->fg);
+                                    ExtTextOutW(hdc, code_x, ty, 0, NULL, txt, (UINT)cl->text_len, NULL);
+                                }
+                                draw_text_overlays(hdc, txt, cl->text_len, ln->flat_pos,
+                                                   code_x, ty, cf->tm_height, th, st, 0);
+                            }
+                        }
                     }
                 }
                 RestoreDC(hdc, saved);
@@ -1370,13 +1638,19 @@ typedef struct StrokeScratch {
 
 static StrokeScratch g_stroke_scratch = { 0 };
 
-void render_cleanup_resources(void) {
+static void free_stroke_scratch(void) {
     if (g_stroke_scratch.dc) {
         if (g_stroke_scratch.old_bmp) SelectObject(g_stroke_scratch.dc, g_stroke_scratch.old_bmp);
         if (g_stroke_scratch.bmp) DeleteObject(g_stroke_scratch.bmp);
         DeleteDC(g_stroke_scratch.dc);
     }
     memset(&g_stroke_scratch, 0, sizeof(g_stroke_scratch));
+}
+
+void render_cleanup_resources(void) {
+    free_stroke_scratch();
+    diagram_bmp_cache_clear();
+    diagram_cache_clear();
 }
 
 static int ensure_stroke_scratch(HDC ref_dc, int need_w, int need_h) {
@@ -1395,7 +1669,7 @@ static int ensure_stroke_scratch(HDC ref_dc, int need_w, int need_h) {
     if (nw < 256) nw = 256;
     if (nh < 128) nh = 128;
 
-    render_cleanup_resources();
+    free_stroke_scratch();
     sdc = CreateCompatibleDC(ref_dc);
     if (!sdc) return 0;
     memset(&bmi, 0, sizeof(bmi));
@@ -1656,61 +1930,90 @@ void render_sidebar(HDC hdc, int w, int h,
     }
 
     {
-        int* vis_idx = (int*)xp_malloc(doc->toc_count * sizeof(int));
-        uint8_t* has_ch = (uint8_t*)xp_malloc(doc->toc_count * sizeof(uint8_t));
+        /* Zero-allocation streaming TOC pass: avoids per-frame heap malloc/free & DrawTextW overhead */
+        uint32_t ti_i;
         int vis_cnt = 0;
-        int r;
+        uint8_t hidden_above_level = 255;
         int saved = SaveDC(hdc);
-
-        if (vis_idx && has_ch) {
-            vis_cnt = sidebar_collect_visible(doc, st->toc_collapsed, st->toc_collapsed_cap,
-                                              vis_idx, has_ch, (int)doc->toc_count);
-        }
+        int pad6  = font_scale_px(fc, 6);
+        int pad10 = font_scale_px(fc, 10);
+        int pad13 = font_scale_px(fc, 13);
+        int chev_w = font_scale_px(fc, 14);
+        int chev_r = font_scale_px(fc, 3);
+        int ind_step = font_scale_px(fc, 11);
+        int base_y = hdr_h + pad6 - st->scroll_y;
+        HFONT cur_hf = NULL;
+        HGDIOBJ saved_hf = NULL;
 
         IntersectClipRect(hdc, 0, hdr_h, w - 1, h);
 
-        for (r = 0; r < vis_cnt; r++) {
-            int ti_i = vis_idx[r];
+        for (ti_i = 0; ti_i < doc->toc_count; ti_i++) {
             const DocTocItem* ti = &doc->toc[ti_i];
-            int iy = hdr_h + font_scale_px(fc, 6) + r * item_h - st->scroll_y;
-            int chev_w = font_scale_px(fc, 14);
-            int indent = ((ti->level > 1 ? (int)ti->level - 1 : 0) * font_scale_px(fc, 11)) + font_scale_px(fc, 10);
-            int is_active = (ti_i == st->active_toc);
-            int is_hover  = (r == st->hover_vis_row);
-            int is_folded = (st->toc_collapsed && (uint32_t)ti_i < st->toc_collapsed_cap && st->toc_collapsed[ti_i]);
-            RECT trc;
-            HGDIOBJ of;
+            uint8_t lvl = ti->level;
+            uint8_t has_ch;
+            int r, iy;
 
-            if (iy + item_h < hdr_h) continue;
-            if (iy > h) break;
-
-            if (is_active) {
-                draw_round_box(hdc, font_scale_px(fc, 6), iy + 1, w - font_scale_px(fc, 13), item_h - 2,
-                               4, th->sidebar_active_bg, th->sidebar_active_bg);
-            } else if (is_hover) {
-                draw_round_box(hdc, font_scale_px(fc, 6), iy + 1, w - font_scale_px(fc, 13), item_h - 2,
-                               4, th->sidebar_hover_bg, th->sidebar_hover_bg);
+            if (lvl > hidden_above_level) continue;
+            hidden_above_level = 255;
+            has_ch = (ti_i + 1 < doc->toc_count && doc->toc[ti_i + 1].level > lvl) ? 1 : 0;
+            r = vis_cnt++;
+            if (has_ch && st->toc_collapsed && ti_i < st->toc_collapsed_cap && st->toc_collapsed[ti_i]) {
+                hidden_above_level = lvl;
             }
 
-            /* Tree fold/unfold chevron */
-            if (has_ch[r]) {
-                int cx = indent + chev_w / 2 - 1;
-                int cy = iy + item_h / 2;
-                draw_chevron(hdc, cx, cy, font_scale_px(fc, 3), is_folded ? 0 : 1,
-                             is_active ? th->sidebar_active_fg : th->sidebar_fg_muted);
-            }
+            iy = base_y + r * item_h;
+            if (iy + item_h < hdr_h || iy > h) continue;
 
-            of = SelectObject(hdc, (is_active || ti->level == 1) ? it_b->hfont : it_f->hfont);
-            SetTextColor(hdc, is_active ? th->sidebar_active_fg : (ti->level >= 4 ? th->sidebar_fg_muted : th->sidebar_fg));
-            trc.left   = indent + chev_w;
-            trc.top    = iy;
-            trc.right  = w - font_scale_px(fc, 10);
-            trc.bottom = iy + item_h;
-            DrawTextW(hdc, doc->pool.data + ti->text_off, (int)ti->text_len, &trc,
-                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            SelectObject(hdc, of);
+            {
+                int indent = ((lvl > 1 ? (int)lvl - 1 : 0) * ind_step) + pad10;
+                int is_active = ((int)ti_i == st->active_toc);
+                int is_hover  = (r == st->hover_vis_row);
+                int is_folded = (st->toc_collapsed && ti_i < st->toc_collapsed_cap && st->toc_collapsed[ti_i]);
+                const CachedFont* af = (is_active || lvl == 1) ? it_b : it_f;
+                const WCHAR* txt = doc->pool.data + ti->text_off;
+                int tlen = (int)ti->text_len;
+                int tx = indent + chev_w;
+                int max_tw = (w - pad10) - tx;
+                int fast_w;
+
+                if (is_active) {
+                    draw_round_box(hdc, pad6, iy + 1, w - pad13, item_h - 2,
+                                   4, th->sidebar_active_bg, th->sidebar_active_bg);
+                } else if (is_hover) {
+                    draw_round_box(hdc, pad6, iy + 1, w - pad13, item_h - 2,
+                                   4, th->sidebar_hover_bg, th->sidebar_hover_bg);
+                }
+
+                if (has_ch) {
+                    int cx = indent + chev_w / 2 - 1;
+                    int cy = iy + item_h / 2;
+                    draw_chevron(hdc, cx, cy, chev_r, is_folded ? 0 : 1,
+                                 is_active ? th->sidebar_active_fg : th->sidebar_fg_muted);
+                }
+
+                if (cur_hf != af->hfont) {
+                    HGDIOBJ prev = SelectObject(hdc, af->hfont);
+                    if (!saved_hf) saved_hf = prev;
+                    cur_hf = af->hfont;
+                }
+                SetTextColor(hdc, is_active ? th->sidebar_active_fg : (lvl >= 4 ? th->sidebar_fg_muted : th->sidebar_fg));
+
+                fast_w = cached_font_measure_fast(af, txt, tlen);
+                if (fast_w >= 0 && fast_w <= max_tw) {
+                    ExtTextOutW(hdc, tx, iy + (item_h - af->tm_height) / 2, 0, NULL, txt, (UINT)tlen, NULL);
+                } else {
+                    RECT trc;
+                    trc.left   = tx;
+                    trc.top    = iy;
+                    trc.right  = w - pad10;
+                    trc.bottom = iy + item_h;
+                    DrawTextW(hdc, txt, tlen, &trc,
+                              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                }
+            }
         }
 
+        if (saved_hf) SelectObject(hdc, saved_hf);
         RestoreDC(hdc, saved);
 
         /* Subtle themed scrollbar thumb for long TOC sidebar */
@@ -1725,9 +2028,6 @@ void render_sidebar(HDC hdc, int w, int h,
                 draw_round_box(hdc, w - sw - 2, hdr_h + ty, sw, th_px, sw, scol, scol);
             }
         }
-
-        xp_free(vis_idx);
-        xp_free(has_ch);
     }
 }
 

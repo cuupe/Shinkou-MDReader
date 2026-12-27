@@ -314,7 +314,7 @@ int config_save_file(const AppConfig* cfg, const WCHAR* path) {
     append_kv_wstr(&b, "last_file", cfg->last_file);
     append_kv_int(&b, "last_scroll_y", cfg->last_scroll_y);
 
-    ok = xp_write_file_bytes(path, b.data ? b.data : "", b.len);
+    ok = xp_write_file_atomic(path, b.data ? b.data : "", b.len);
     xp_buf_free(&b);
     return ok;
 }

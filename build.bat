@@ -59,6 +59,22 @@ cl /nologo /c /O2 /Oi /GS- /arch:IA32 /W3 /utf-8 /DUNICODE /D_UNICODE /DMD4C_USE
     "%PROJ%\src\theme.c" ^
     "%PROJ%\src\anno.c" ^
     "%PROJ%\src\math_render.c" ^
+    "%PROJ%\src\diagram\diagram.c" ^
+    "%PROJ%\src\diagram\diagram_render.c" ^
+    "%PROJ%\src\diagram\algorithms\layered.c" ^
+    "%PROJ%\src\diagram\types\flowchart.c" ^
+    "%PROJ%\src\diagram\types\sequence.c" ^
+    "%PROJ%\src\diagram\types\class_diagram.c" ^
+    "%PROJ%\src\diagram\types\state_diagram.c" ^
+    "%PROJ%\src\diagram\types\er_diagram.c" ^
+    "%PROJ%\src\diagram\types\pie.c" ^
+    "%PROJ%\src\diagram\types\gantt.c" ^
+    "%PROJ%\src\diagram\types\timeline.c" ^
+    "%PROJ%\src\diagram\types\mindmap.c" ^
+    "%PROJ%\src\diagram\types\xy_chart.c" ^
+    "%PROJ%\src\svg_render.c" ^
+    "%PROJ%\src\viewer.c" ^
+    "%PROJ%\src\print.c" ^
     "%PROJ%\src\layout.c" ^
     "%PROJ%\src\render.c" ^
     "%PROJ%\src\main.c"
@@ -77,6 +93,22 @@ link /nologo /NODEFAULTLIB /MANIFEST:NO /SUBSYSTEM:WINDOWS,5.01 /OSVERSION:5.01 
     "%BUILD%\theme.obj" ^
     "%BUILD%\anno.obj" ^
     "%BUILD%\math_render.obj" ^
+    "%BUILD%\diagram.obj" ^
+    "%BUILD%\diagram_render.obj" ^
+    "%BUILD%\layered.obj" ^
+    "%BUILD%\flowchart.obj" ^
+    "%BUILD%\sequence.obj" ^
+    "%BUILD%\class_diagram.obj" ^
+    "%BUILD%\state_diagram.obj" ^
+    "%BUILD%\er_diagram.obj" ^
+    "%BUILD%\pie.obj" ^
+    "%BUILD%\gantt.obj" ^
+    "%BUILD%\timeline.obj" ^
+    "%BUILD%\mindmap.obj" ^
+    "%BUILD%\xy_chart.obj" ^
+    "%BUILD%\svg_render.obj" ^
+    "%BUILD%\viewer.obj" ^
+    "%BUILD%\print.obj" ^
     "%BUILD%\layout.obj" ^
     "%BUILD%\render.obj" ^
     "%BUILD%\main.obj" ^

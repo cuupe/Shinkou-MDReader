@@ -1,6 +1,7 @@
 #include "md_doc.h"
 #include "md4c.h"
 #include "entity.h"
+#include "diagram/diagram.h"
 
 /* =========================================================================
  * Array growth helper
@@ -136,6 +137,13 @@ typedef struct ListCtx {
     uint8_t  li_task_checked;
 } ListCtx;
 
+typedef struct SlugSlot {
+    uint32_t hash;
+    uint32_t off;
+    uint32_t len;
+    uint32_t count;
+} SlugSlot;
+
 typedef struct ParseCtx {
     MdDoc*       doc;
     int          cur_block;       /* index in doc->blocks, or -1 */
@@ -152,6 +160,13 @@ typedef struct ParseCtx {
     XpWBuf       math_buf;
     int          in_html_block;
     XpWBuf       html_buf;
+
+    /* Reusable scratch buffers & O(1) heading slug dedup hash table (zero per-token alloc!) */
+    XpWBuf       tmp_wbuf;
+    XpWBuf       tmp_slug;
+    SlugSlot*    slug_ht;
+    uint32_t     slug_ht_cap;
+    uint32_t     slug_ht_cnt;
 
     /* Nesting stacks */
     uint8_t      quote_depth;
@@ -174,6 +189,72 @@ typedef struct ParseCtx {
     int          footnote_first_block;
     int          footnote_sep_emitted;
 } ParseCtx;
+
+static uint32_t slug_hash_ci(const WCHAR* s, size_t len) {
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; i < len; i++) {
+        WCHAR c = xp_towlower(s[i]);
+        h ^= (uint32_t)c;
+        h *= 16777619u;
+    }
+    return h ? h : 1u;
+}
+
+static int slug_ht_grow(ParseCtx* c) {
+    uint32_t ncap = c->slug_ht_cap ? (c->slug_ht_cap * 2u) : 128u;
+    SlugSlot* nt = (SlugSlot*)xp_calloc(ncap, sizeof(SlugSlot));
+    uint32_t i;
+    if (!nt) return 0;
+    for (i = 0; i < c->slug_ht_cap; i++) {
+        if (c->slug_ht[i].hash) {
+            uint32_t mask = ncap - 1u;
+            uint32_t idx = c->slug_ht[i].hash & mask;
+            while (nt[idx].hash) idx = (idx + 1u) & mask;
+            nt[idx] = c->slug_ht[i];
+        }
+    }
+    xp_free(c->slug_ht);
+    c->slug_ht = nt;
+    c->slug_ht_cap = ncap;
+    return 1;
+}
+
+/* Returns duplicate index (0 for first occurrence, 1 for second -> "-1", etc.) in O(1) */
+static uint32_t slug_ht_register(ParseCtx* c, const WCHAR* slug, size_t len, uint32_t* out_stored_off) {
+    MdDoc* doc = c->doc;
+    uint32_t h, mask, idx;
+    if (len == 0) {
+        if (out_stored_off) *out_stored_off = 0;
+        return 0;
+    }
+    if (c->slug_ht_cap == 0 || (c->slug_ht_cnt + 1u) * 2u >= c->slug_ht_cap) {
+        if (!slug_ht_grow(c)) return 0;
+    }
+    h = slug_hash_ci(slug, len);
+    mask = c->slug_ht_cap - 1u;
+    idx = h & mask;
+    while (c->slug_ht[idx].hash) {
+        if (c->slug_ht[idx].hash == h &&
+            c->slug_ht[idx].len == (uint32_t)len &&
+            xp_wcsnicmp(doc->pool.data + c->slug_ht[idx].off, slug, len) == 0) {
+            uint32_t dup = c->slug_ht[idx].count++;
+            if (out_stored_off) *out_stored_off = c->slug_ht[idx].off;
+            return dup;
+        }
+        idx = (idx + 1u) & mask;
+    }
+    {
+        uint32_t off = pool_add_wstr(doc, slug, len);
+        c->slug_ht[idx].hash  = h;
+        c->slug_ht[idx].off   = off;
+        c->slug_ht[idx].len   = (uint32_t)len;
+        c->slug_ht[idx].count = 1u;
+        c->slug_ht_cnt++;
+        if (out_stored_off) *out_stored_off = off;
+        return 0;
+    }
+}
 
 static int alloc_block(ParseCtx* c, DocBlockType type) {
     MdDoc* doc = c->doc;
@@ -365,10 +446,11 @@ static void handle_inline_html(ParseCtx* c, const char* s, size_t len) {
         } else if (nlen == 3 && xp_strnicmp(nm, "kbd", 3) == 0) {
             if (is_close) style_pop(c, 10); else style_push(c, 10);
         } else if (nlen == 3 && xp_strnicmp(nm, "img", 3) == 0 && !is_close) {
-            /* Extract src="..." and alt="..." from raw <img ...> tag */
+            /* Extract src="...", alt="...", width="...", height="..." from raw <img ...> tag */
             const char* p = s + name_e;
             const char* end = s + len - 1;
             XpWBuf srcb, altb;
+            int req_w = 0, req_h = 0;
             xp_wbuf_init(&srcb);
             xp_wbuf_init(&altb);
             while (p < end) {
@@ -388,6 +470,22 @@ static void handle_inline_html(ParseCtx* c, const char* s, size_t len) {
                         while (p < end && *p != q) p++;
                         xp_wbuf_append_utf8(&altb, vs, (size_t)(p - vs));
                     }
+                } else if (p + 7 < end && xp_strnicmp(p, "width=", 6) == 0) {
+                    const char* vp = p + 6;
+                    int val = 0;
+                    if (*vp == '"' || *vp == '\'') vp++;
+                    while (vp < end && *vp >= '0' && *vp <= '9') { val = val * 10 + (*vp - '0'); vp++; }
+                    if (val > 0 && val <= 4096) req_w = val;
+                    p = vp;
+                    continue;
+                } else if (p + 8 < end && xp_strnicmp(p, "height=", 7) == 0) {
+                    const char* vp = p + 7;
+                    int val = 0;
+                    if (*vp == '"' || *vp == '\'') vp++;
+                    while (vp < end && *vp >= '0' && *vp <= '9') { val = val * 10 + (*vp - '0'); vp++; }
+                    if (val > 0 && val <= 4096) req_h = val;
+                    p = vp;
+                    continue;
                 }
                 p++;
             }
@@ -401,6 +499,8 @@ static void handle_inline_html(ParseCtx* c, const char* s, size_t len) {
                     im->src_len = (uint32_t)srcb.len;
                     im->alt_off = pool_add_wstr(doc, altb.data ? altb.data : L"", altb.len);
                     im->alt_len = (uint32_t)altb.len;
+                    im->req_w   = req_w;
+                    im->req_h   = req_h;
                     add_run_w(c, altb.data ? altb.data : L"[image]", altb.len ? altb.len : 7,
                               c->style_mask | RUN_IMAGE, cur_link(c), idx);
                 }
@@ -427,6 +527,18 @@ static void finalize_code_block(ParseCtx* c, int blk_idx) {
     if (len > 0 && data[len - 1] == L'\n') len--;
     if (len > 0 && data[len - 1] == L'\r') len--;
 
+    /* Detect Mermaid / Flowchart / Sequence fenced blocks and promote to BLK_DIAGRAM
+     * while ALWAYS preserving raw lines in code_lines for Source toggle, Copy & Fallback! */
+    if (b->extra_len > 0 &&
+        diagram_is_lang_tag(doc->pool.data + b->extra_off, b->extra_len)) {
+        b->type = BLK_DIAGRAM;
+        b->diag_src_off = pool_add_wstr(doc, (data && len > 0) ? data : L"", len);
+        b->diag_src_len = (uint32_t)len;
+        b->diag_type = (uint8_t)diagram_detect_type(doc->pool.data + b->extra_off, b->extra_len,
+                                                    doc->pool.data + b->diag_src_off, b->diag_src_len);
+        b->diag_show_source = 0;
+    }
+
     b->aux_start = doc->code_line_count;
     b->aux_count = 0;
 
@@ -448,26 +560,38 @@ static void finalize_code_block(ParseCtx* c, int blk_idx) {
         while (line_end < len && data[line_end] != L'\n' && data[line_end] != L'\r') line_end++;
         if (grow_array((void**)&doc->code_lines, &doc->code_line_cap, doc->code_line_count + 1, sizeof(DocCodeLine))) {
             DocCodeLine* cl = &doc->code_lines[doc->code_line_count++];
-            /* Expand tabs to 4 spaces in code blocks for crisp alignment */
-            XpWBuf lineb;
-            size_t k, col = 0;
-            xp_wbuf_init(&lineb);
+            size_t k, has_tab = 0;
             for (k = line_start; k < line_end; k++) {
-                if (data[k] == L'\t') {
-                    size_t sp = 4 - (col % 4);
-                    while (sp--) { xp_wbuf_append_ch(&lineb, L' '); col++; }
-                } else {
-                    xp_wbuf_append_ch(&lineb, data[k]);
-                    col++;
+                if (data[k] == L'\t') { has_tab = 1; break; }
+            }
+            if (!has_tab) {
+                size_t ll = line_end - line_start;
+                cl->text_off = pool_add_wstr(doc, ll > 0 ? (data + line_start) : L"", ll);
+                cl->text_len = (uint32_t)ll;
+                cl->start_state = line_st;
+                if (b->syn_lang != SYN_LANG_NONE && ll > 0) {
+                    syn_tokenize_line((SynLang)b->syn_lang, data + line_start, ll, &syn_state, dummy, 64);
+                }
+            } else {
+                /* Expand tabs to 4 spaces reusing ParseCtx scratch buffer (zero per-line alloc!) */
+                size_t col = 0;
+                c->tmp_wbuf.len = 0;
+                for (k = line_start; k < line_end; k++) {
+                    if (data[k] == L'\t') {
+                        size_t sp = 4 - (col % 4);
+                        while (sp--) { xp_wbuf_append_ch(&c->tmp_wbuf, L' '); col++; }
+                    } else {
+                        xp_wbuf_append_ch(&c->tmp_wbuf, data[k]);
+                        col++;
+                    }
+                }
+                cl->text_off = pool_add_wstr(doc, c->tmp_wbuf.data ? c->tmp_wbuf.data : L"", c->tmp_wbuf.len);
+                cl->text_len = (uint32_t)c->tmp_wbuf.len;
+                cl->start_state = line_st;
+                if (b->syn_lang != SYN_LANG_NONE && c->tmp_wbuf.len > 0) {
+                    syn_tokenize_line((SynLang)b->syn_lang, c->tmp_wbuf.data, c->tmp_wbuf.len, &syn_state, dummy, 64);
                 }
             }
-            cl->text_off = pool_add_wstr(doc, lineb.data ? lineb.data : L"", lineb.len);
-            cl->text_len = (uint32_t)lineb.len;
-            cl->start_state = line_st;
-            if (b->syn_lang != SYN_LANG_NONE && lineb.len > 0) {
-                syn_tokenize_line((SynLang)b->syn_lang, lineb.data, lineb.len, &syn_state, dummy, 64);
-            }
-            xp_wbuf_free(&lineb);
             b->aux_count++;
         }
         pos = line_end;
@@ -704,48 +828,45 @@ static int cb_leave_block(MD_BLOCKTYPE type, void* detail, void* userdata) {
         case MD_BLOCK_H:
             if (c->cur_block >= 0) {
                 DocBlock* b = &doc->blocks[c->cur_block];
-                XpWBuf htext, slug;
                 uint32_t i;
-                xp_wbuf_init(&htext);
-                xp_wbuf_init(&slug);
+                c->tmp_wbuf.len = 0;
+                c->tmp_slug.len = 0;
                 for (i = 0; i < b->run_count; i++) {
                     DocRun* r = &doc->runs[b->run_start + i];
                     if (r->text_len > 0) {
-                        xp_wbuf_append(&htext, doc->pool.data + r->text_off, r->text_len);
+                        xp_wbuf_append(&c->tmp_wbuf, doc->pool.data + r->text_off, r->text_len);
                     }
                 }
-                make_slug(htext.data ? htext.data : L"", htext.len, &slug);
-                /* Deduplicate identical heading slugs with -1, -2... */
-                if (slug.len > 0) {
-                    int dup = 0;
-                    uint32_t t;
-                    for (t = 0; t < doc->toc_count; t++) {
-                        if (doc->toc[t].anchor_len == slug.len &&
-                            xp_wcsnicmp(doc->pool.data + doc->toc[t].anchor_off, slug.data, slug.len) == 0) {
-                            dup++;
-                        }
-                    }
-                    if (dup > 0) {
+                make_slug(c->tmp_wbuf.data ? c->tmp_wbuf.data : L"", c->tmp_wbuf.len, &c->tmp_slug);
+                /* O(1) hash-table deduplication of identical heading slugs with -1, -2... */
+                if (c->tmp_slug.len > 0) {
+                    uint32_t base_off = 0;
+                    uint32_t dup = slug_ht_register(c, c->tmp_slug.data, c->tmp_slug.len, &base_off);
+                    if (dup == 0) {
+                        b->anchor_off = base_off;
+                        b->anchor_len = (uint32_t)c->tmp_slug.len;
+                    } else {
                         WCHAR num[16];
-                        xp_int_to_wstr(dup, num, 16);
-                        xp_wbuf_append_ch(&slug, L'-');
-                        xp_wbuf_append_str(&slug, num);
+                        xp_int_to_wstr((int)dup, num, 16);
+                        xp_wbuf_append_ch(&c->tmp_slug, L'-');
+                        xp_wbuf_append_str(&c->tmp_slug, num);
+                        b->anchor_off = pool_add_wstr(doc, c->tmp_slug.data, c->tmp_slug.len);
+                        b->anchor_len = (uint32_t)c->tmp_slug.len;
                     }
+                } else {
+                    b->anchor_off = 0;
+                    b->anchor_len = 0;
                 }
-                b->anchor_off = pool_add_wstr(doc, slug.data ? slug.data : L"", slug.len);
-                b->anchor_len = (uint32_t)slug.len;
 
                 if (grow_array((void**)&doc->toc, &doc->toc_cap, doc->toc_count + 1, sizeof(DocTocItem))) {
                     DocTocItem* ti = &doc->toc[doc->toc_count++];
                     ti->block_idx  = (uint32_t)c->cur_block;
                     ti->level      = b->heading_level;
-                    ti->text_off   = pool_add_wstr(doc, htext.data ? htext.data : L"", htext.len);
-                    ti->text_len   = (uint32_t)htext.len;
+                    ti->text_off   = pool_add_wstr(doc, c->tmp_wbuf.data ? c->tmp_wbuf.data : L"", c->tmp_wbuf.len);
+                    ti->text_len   = (uint32_t)c->tmp_wbuf.len;
                     ti->anchor_off = b->anchor_off;
                     ti->anchor_len = b->anchor_len;
                 }
-                xp_wbuf_free(&htext);
-                xp_wbuf_free(&slug);
             }
             c->cur_block = -1;
             break;
@@ -788,6 +909,26 @@ static int cb_leave_block(MD_BLOCKTYPE type, void* detail, void* userdata) {
                     if (ch == L'<') {
                         if (i + 3 < c->html_buf.len && xp_wcsnicmp(c->html_buf.data + i, L"<hr", 3) == 0) {
                             alloc_block(c, BLK_HR);
+                        } else if (i + 4 < c->html_buf.len && xp_wcsnicmp(c->html_buf.data + i, L"<img", 4) == 0 &&
+                                   (c->html_buf.data[i + 4] == L' ' || c->html_buf.data[i + 4] == L'\t')) {
+                            size_t te = i + 4;
+                            while (te < c->html_buf.len && c->html_buf.data[te] != L'>') te++;
+                            if (te < c->html_buf.len) te++;
+                            {
+                                size_t u8l = 0;
+                                char* u8 = xp_wide_to_utf8(c->html_buf.data + i, te - i, &u8l);
+                                if (u8 && u8l > 0) {
+                                    int idx = alloc_block(c, BLK_PARAGRAPH);
+                                    if (idx >= 0) {
+                                        c->cur_block = idx;
+                                        handle_inline_html(c, u8, u8l);
+                                        c->cur_block = -1;
+                                    }
+                                }
+                                xp_free(u8);
+                            }
+                            i = te;
+                            continue;
                         }
                         in_tag = 1;
                     } else if (ch == L'>') {
@@ -1061,16 +1202,13 @@ static int cb_text(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* us
 
     switch (type) {
         case MD_TEXT_NORMAL:
-        case MD_TEXT_CODE: {
-            XpWBuf tmp;
-            xp_wbuf_init(&tmp);
-            xp_wbuf_append_utf8(&tmp, text, size);
-            if (tmp.len > 0) {
-                add_run_w(c, tmp.data, tmp.len, c->style_mask, cur_link(c), -1);
+        case MD_TEXT_CODE:
+            c->tmp_wbuf.len = 0;
+            xp_wbuf_append_utf8(&c->tmp_wbuf, text, size);
+            if (c->tmp_wbuf.len > 0) {
+                add_run_w(c, c->tmp_wbuf.data, c->tmp_wbuf.len, c->style_mask, cur_link(c), -1);
             }
-            xp_wbuf_free(&tmp);
             break;
-        }
         case MD_TEXT_NULLCHAR: {
             WCHAR ch = 0xFFFD;
             add_run_w(c, &ch, 1, c->style_mask, cur_link(c), -1);
@@ -1084,16 +1222,13 @@ static int cb_text(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* us
             add_run_w(c, &sp, 1, c->style_mask, cur_link(c), -1);
             break;
         }
-        case MD_TEXT_ENTITY: {
-            XpWBuf tmp;
-            xp_wbuf_init(&tmp);
-            append_decoded_entity(&tmp, text, size);
-            if (tmp.len > 0) {
-                add_run_w(c, tmp.data, tmp.len, c->style_mask, cur_link(c), -1);
+        case MD_TEXT_ENTITY:
+            c->tmp_wbuf.len = 0;
+            append_decoded_entity(&c->tmp_wbuf, text, size);
+            if (c->tmp_wbuf.len > 0) {
+                add_run_w(c, c->tmp_wbuf.data, c->tmp_wbuf.len, c->style_mask, cur_link(c), -1);
             }
-            xp_wbuf_free(&tmp);
             break;
-        }
         case MD_TEXT_HTML:
             handle_inline_html(c, text, size);
             break;
@@ -1209,6 +1344,12 @@ MdDoc* md_doc_parse(const char* utf8, size_t len, const WCHAR* base_dir) {
     if (!doc) return NULL;
     xp_perf_start(&t0);
     xp_wbuf_init(&doc->pool);
+    /* Pre-reserve pool & core arrays based on input size to minimize realloc churn on large docs */
+    if (len > 0) {
+        xp_wbuf_reserve(&doc->pool, len + 128);
+        grow_array((void**)&doc->blocks, &doc->block_cap, (uint32_t)(len / 80 + 32), sizeof(DocBlock));
+        grow_array((void**)&doc->runs,   &doc->run_cap,   (uint32_t)(len / 28 + 64), sizeof(DocRun));
+    }
     /* Reserve offset 0 as empty string */
     xp_wbuf_append_ch(&doc->pool, 0);
 
@@ -1224,6 +1365,10 @@ MdDoc* md_doc_parse(const char* utf8, size_t len, const WCHAR* base_dir) {
     xp_wbuf_init(&ctx.img_alt_buf);
     xp_wbuf_init(&ctx.math_buf);
     xp_wbuf_init(&ctx.html_buf);
+    xp_wbuf_init(&ctx.tmp_wbuf);
+    xp_wbuf_init(&ctx.tmp_slug);
+    xp_wbuf_reserve(&ctx.tmp_wbuf, 512);
+    xp_wbuf_reserve(&ctx.tmp_slug, 128);
 
     if (utf8 && len > 0) {
         skip = parse_frontmatter(doc, utf8, len);
@@ -1248,10 +1393,80 @@ MdDoc* md_doc_parse(const char* utf8, size_t len, const WCHAR* base_dir) {
         md_parse(utf8 + skip, (MD_SIZE)(len - skip), &parser, &ctx);
     }
 
+    /* Expand standalone [TOC] / [[_TOC_]] paragraphs into clickable internal anchor TOC links! */
+    if (doc->toc_count > 0) {
+        uint32_t bi;
+        for (bi = 0; bi < doc->block_count; bi++) {
+            DocBlock* b = &doc->blocks[bi];
+            if (b->type == BLK_PARAGRAPH && b->run_count >= 1 && b->run_count <= 8) {
+                WCHAR tbuf[24];
+                size_t tlen = 0;
+                uint32_t ri;
+                int too_long = 0;
+                for (ri = 0; ri < b->run_count; ri++) {
+                    const DocRun* r = &doc->runs[b->run_start + ri];
+                    const WCHAR* rs = doc->pool.data + r->text_off;
+                    uint32_t k;
+                    for (k = 0; k < r->text_len; k++) {
+                        WCHAR ch = rs[k];
+                        if (ch == L' ' || ch == L'\t') continue;
+                        if (tlen >= 20) { too_long = 1; break; }
+                        tbuf[tlen++] = ch;
+                    }
+                    if (too_long) break;
+                }
+                tbuf[tlen] = 0;
+                if (!too_long &&
+                    ((tlen == 5 && xp_wcsnicmp(tbuf, L"[TOC]", 5) == 0) ||
+                     (tlen == 9 && xp_wcsnicmp(tbuf, L"[[_TOC_]]", 9) == 0))) {
+                    uint32_t ti;
+                    b->run_start = doc->run_count;
+                    b->run_count = 0;
+                    b->quote_depth = 1;
+                    ctx.cur_block = (int)bi;
+                    for (ti = 0; ti < doc->toc_count; ti++) {
+                        const DocTocItem* it = &doc->toc[ti];
+                        WCHAR prefix[32];
+                        int lvl = (it->level > 1 && it->level <= 6) ? (it->level - 1) : 0;
+                        int k;
+                        int32_t lidx = -1;
+                        prefix[0] = 0;
+                        for (k = 0; k < lvl; k++) xp_wcscat_s(prefix, 32, L"    ");
+                        xp_wcscat_s(prefix, 32, L"\x2022 ");
+                        add_run_w(&ctx, prefix, xp_wcslen(prefix), 0, -1, -1);
+
+                        if (grow_array((void**)&doc->links, &doc->link_cap, doc->link_count + 1, sizeof(DocLink))) {
+                            XpWBuf hb;
+                            DocLink* lk;
+                            xp_wbuf_init(&hb);
+                            xp_wbuf_append_ch(&hb, L'#');
+                            xp_wbuf_append(&hb, doc->pool.data + it->anchor_off, it->anchor_len);
+                            lidx = (int32_t)doc->link_count++;
+                            lk = &doc->links[lidx];
+                            memset(lk, 0, sizeof(*lk));
+                            lk->href_off = pool_add_wstr(doc, hb.data ? hb.data : L"#", hb.len);
+                            lk->href_len = (uint32_t)hb.len;
+                            lk->is_internal = 1;
+                            xp_wbuf_free(&hb);
+                        }
+                        add_run_w(&ctx, doc->pool.data + it->text_off, it->text_len, RUN_LINK, lidx, -1);
+                        if (ti + 1 < doc->toc_count) {
+                            add_run_w(&ctx, L"", 0, RUN_HARD_BREAK, -1, -1);
+                        }
+                    }
+                    ctx.cur_block = -1;
+                }
+            }
+        }
+    }
+
     xp_wbuf_free(&ctx.code_buf);
     xp_wbuf_free(&ctx.img_alt_buf);
     xp_wbuf_free(&ctx.math_buf);
     xp_wbuf_free(&ctx.html_buf);
+    xp_wbuf_free(&ctx.tmp_wbuf);
+    xp_wbuf_free(&ctx.tmp_slug);
+    xp_free(ctx.slug_ht);
 
     doc->parse_us = xp_perf_elapsed_us(&t0);
     return doc;
@@ -1447,9 +1662,15 @@ char* md_doc_export_html(const MdDoc* doc, const WCHAR* title, int theme_id, siz
     xp_buf_append_str(&b, brd);
     xp_buf_append_str(&b, ";padding:8px 12px;}th{background:");
     xp_buf_append_str(&b, cbg);
-    xp_buf_append_str(&b, ";}img{max-width:100%;}hr{border:0;border-top:1px solid ");
+    xp_buf_append_str(&b, ";}img,svg{max-width:100%;height:auto;}hr{border:0;border-top:1px solid ");
     xp_buf_append_str(&b, brd);
-    xp_buf_append_str(&b, ";margin:24px 0;}mark{background:#fff3a8;color:#111;padding:0 3px;}\n</style>\n</head>\n<body>\n");
+    xp_buf_append_str(&b, ";margin:24px 0;}mark{background:#fff3a8;color:#111;padding:0 3px;}"
+                          "figure.diagram{margin:18px 0;padding:12px;text-align:center;background:");
+    xp_buf_append_str(&b, cbg);
+    xp_buf_append_str(&b, ";border:1px solid ");
+    xp_buf_append_str(&b, brd);
+    xp_buf_append_str(&b, ";border-radius:6px;}details.diag-src{margin-top:8px;text-align:left;font-size:13px;}"
+                          "details.diag-src summary{cursor:pointer;opacity:0.75;}\n</style>\n</head>\n<body>\n");
 
     for (i = 0; i < doc->block_count; i++) {
         const DocBlock* blk = &doc->blocks[i];
@@ -1482,7 +1703,51 @@ char* md_doc_export_html(const MdDoc* doc, const WCHAR* title, int theme_id, siz
             xp_buf_append_ch(&b, '\n');
         } else if (blk->type == BLK_CODE) {
             uint32_t ln;
-            xp_buf_append_str(&b, "<pre><code>");
+            xp_buf_append_str(&b, "<pre><code");
+            if (blk->extra_len > 0) {
+                xp_buf_append_str(&b, " class=\"language-");
+                html_esc_wstr(&b, doc->pool.data + blk->extra_off, blk->extra_len);
+                xp_buf_append_ch(&b, '"');
+            }
+            xp_buf_append_ch(&b, '>');
+            for (ln = 0; ln < blk->aux_count; ln++) {
+                const DocCodeLine* cl = &doc->code_lines[blk->aux_start + ln];
+                html_esc_wstr(&b, doc->pool.data + cl->text_off, cl->text_len);
+                if (ln + 1 < blk->aux_count) xp_buf_append_ch(&b, '\n');
+            }
+            xp_buf_append_str(&b, "</code></pre>\n");
+        } else if (blk->type == BLK_DIAGRAM) {
+            const WCHAR* lang_s = (blk->extra_len > 0) ? (doc->pool.data + blk->extra_off) : L"mermaid";
+            const WCHAR* src_s  = (blk->diag_src_len > 0) ? (doc->pool.data + blk->diag_src_off) : L"";
+            DiagTheme dth;
+            DiagScene sc;
+            DiagMeasurer meas = { NULL, NULL };
+            uint32_t ln;
+            ThemeId tid = (theme_id == 1) ? THEME_DARK : (theme_id == 2 ? THEME_SEPIA : THEME_LIGHT);
+            diagram_theme_from_app(&dth, theme_get(tid));
+            diagram_scene_init(&sc);
+            diagram_compile(&sc, lang_s, blk->extra_len, src_s, blk->diag_src_len, &dth, &meas);
+            if (!sc.has_error && !sc.unsupported && sc.width > 0 && sc.height > 0) {
+                size_t slen = 0;
+                char* svg = diagram_export_svg(&sc, &dth, &slen);
+                if (svg && slen > 0) {
+                    xp_buf_append_str(&b, "<figure class=\"diagram\">\n");
+                    xp_buf_append(&b, svg, slen);
+                    xp_buf_append_str(&b, "<details class=\"diag-src\"><summary>Mermaid Source</summary><pre><code class=\"language-mermaid\">");
+                    for (ln = 0; ln < blk->aux_count; ln++) {
+                        const DocCodeLine* cl = &doc->code_lines[blk->aux_start + ln];
+                        html_esc_wstr(&b, doc->pool.data + cl->text_off, cl->text_len);
+                        if (ln + 1 < blk->aux_count) xp_buf_append_ch(&b, '\n');
+                    }
+                    xp_buf_append_str(&b, "</code></pre></details>\n</figure>\n");
+                    xp_free(svg);
+                    diagram_scene_free(&sc);
+                    continue;
+                }
+                xp_free(svg);
+            }
+            diagram_scene_free(&sc);
+            xp_buf_append_str(&b, "<pre><code class=\"language-mermaid\">");
             for (ln = 0; ln < blk->aux_count; ln++) {
                 const DocCodeLine* cl = &doc->code_lines[blk->aux_start + ln];
                 html_esc_wstr(&b, doc->pool.data + cl->text_off, cl->text_len);

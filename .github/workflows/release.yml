@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.1.0)'
+        description: 'Release tag (e.g. v2.5.0)'
         required: true
-        default: 'v2.1.0'
+        default: 'v2.5.0'
 
 permissions:
   contents: write
@@ -81,19 +81,29 @@ jobs:
 
           | 文件 | 适用系统 | 说明 |
           | :--- | :--- | :--- |
-          | `ShinkouMDReader.exe` / `ShinkouMDReader-__TAG__-win32-xp.zip` | **Windows XP (5.01) ~ Windows 11（32/64 位通吃）** | 推荐全平台便携版，纯 `IA-32`（不要求 SSE2），Zero-CRT |
-          | `ShinkouMDReader_x64.exe` / `ShinkouMDReader-__TAG__-win64.zip` | **Windows XP x64 (5.02) ~ Windows 11 x64** | 64 位原生版，适合现代 64 位系统与超大文档 |
+          | `ShinkouMDReader.exe` / `ShinkouMDReader-__TAG__-win32-xp.zip` | **Windows XP (5.01) ~ Windows 11（32/64 位通吃）** | 推荐全平台便携版，纯 `IA-32`（无 SSE2 要求），Zero-CRT（~638 KB） |
+          | `ShinkouMDReader_x64.exe` / `ShinkouMDReader-__TAG__-win64.zip` | **Windows XP x64 (5.02) ~ Windows 11 x64** | 64 位原生版，适合现代 64 位系统与超大文档（~763 KB） |
 
-          ## 核心特性
+          ## v2.5.0 重大更新
 
-          - **完整解析**：基于 [MD4C](https://github.com/mity/md4c)（MIT，CommonMark 0.31.2 + GFM），支持表格、任务列表、GitHub 提示块、脚注、2,125 个 HTML5 实体、YAML Frontmatter、多语言语法高亮及本地图片。
-          - **原生 2D LaTeX 数学公式 + 内置 `XPMath` 字体**：内嵌源自 [STIX Fonts](https://github.com/stipub/stixfonts)（SIL OFL 1.1）的精简 TrueType 数学符号字体，通过 `AddFontMemResourceEx` 私有加载，彻底解决早期 Windows XP 公式与符号显示方框问题。
-          - **全窗口主题统一 + 侧边栏收纳**：单行左对齐自绘主题菜单栏（含真实色块预览）、自定义圆角主题滚动条、深色标题栏，侧边目录支持一键收纳与多级标题折叠。
-          - **即时阅读标注与独立 `.mdnote` 文件**：支持文本高亮背景、修改文字色、波浪/下划线/删除线、画笔自动行对齐、半透明马克笔、吸管取色、64 步撤销/重做与增强右键菜单；绝不修改原 `.md`，`.mdnote` 经 SHA-256 严格绑定原文档（不同文档拒绝导入）。
-          - **阅读背景图片与自动护眼处理**：支持 PNG/JPG/BMP/GIF 拖放设为背景，内置自动柔化/压制/主题融色（5 档透明度）与 5 种裁剪模式（居中裁切铺满、完整适应、拉伸、平铺、原寸居中）。
-          - **极致性能优化**：保留文档离屏缓冲、视口级 DDB 背景缓存、64 槽数学 AST 缓存、零分配 GDI 原语与零 GDI 悬停检测，开启 1080p 背景图滚动稳定 470+ FPS。
-          - **持久化配置 + 丰富只读内置示例**：自动保存窗口状态、主题、语言、背景图、缩放、标注色板与上次阅读文件/进度（同目录便携 `ShinkouMDReader.ini` + `%APPDATA%` 回退）；内置示例为唯一受只读保护、禁止修改与保存的演示文档。
-          - **内置编辑器与完整多语言包**：支持阅读 / 分栏实时编辑 / 全屏编辑三种模式，内置简中、繁中、English、日本語并支持外部 UTF-8 `.lang` 语言包热加载。
+          ### 1. 原生纯 C Mermaid 图表引擎（10 类 P0 + P1 图表）与 SVG 1.1 渲染器
+          - **统一矢量指令架构（`src/diagram/`）**：解析、布局与后端完全解耦，共享同一套绘制指令输出至抗锯齿 GDI+（动态加载）、纯 GDI（打印/XP 回退）、SVG 1.1 与 PNG/BMP。
+          - **P0 核心图表**：流程图（`flowchart`/`graph`/`flow`，Sugiyama 分层布局、TD/TB/BT/LR/RL、子图 `subgraph`、多种节点形状、自环/回边避让、`style`/`classDef`、中文自动换行）、时序图（`sequenceDiagram`/`sequence`，`participant`/`actor` 别名、激活条、`alt`/`else`/`loop`/`opt`/`par`、`Note`、`autonumber`）、UML 类图（`classDiagram`，继承/实现/组合/聚合/关联/依赖、泛型、构造型、多重性）、状态图（`stateDiagram-v2`）、ER 数据库图（`erDiagram`，`PK`/`FK`/`UK` 与 Crow's Foot 鸟爪符号）。
+          - **P1 扩展图表**：饼图（`pie`）、甘特图（`gantt`）、时间线（`timeline`）、思维导图（`mindmap`）、XY 柱状/折线图（`xychart-beta`）。
+          - **交互与独立查看器（`src/viewer.c`）**：图表浮动工具栏（`[放大] [SVG] [源码] [复制]`）+ 右键菜单；双击或放大进入独立图表/图片查看器（光标中心滚轮缩放 25%–600%、拖拽平移、图片 90° 旋转、复制图片、导出 SVG/PNG）；精确行列错误卡片与未支持语法优雅回退。
+          - **原生纯 C SVG 1.1 解析渲染器（`src/svg_render.c`）**：原生支持文档内嵌 `.svg` 矢量图（`viewBox`、`<g transform>`、基本几何图元、`<path d="MLHVCSQTAZ">`、`<text>`、行内 CSS）。
+
+          ### 2. 全面性能审计与深度优化（10× 首屏提速）
+          - **1 MB 文档首次可读仅 ~30 ms**（原 311 ms，**10.2× 提速**）；**5 MB 文档首次可读仅 ~140 ms**（原 1,010 ms，**7.2× 提速**）。
+          - **零 GDI 用户态精确测宽**：字体级 O(1) 哈希缓存 + ClearType 精确字符宽表，消除排版阶段 ~10 万次/MB GDI 测宽调用。
+          - **解析与检索算法升级**：标题锚点去重由 `O(H²)` 升级为 `O(1)` 哈希表；活跃 TOC 定位升级为 `O(log H)` 二分查找（**28.6× 提速**）；单遍零 API ASCII 宽字符转换 + 字长展开 `memcpy`/`memset`。
+          - **绘制与缓存全链路优化**：`ExtTextOutW(..., lpDx)` 按语法颜色合批绘制代码块（单行 GDI 调用缩减 ~6×，代码滚动 **228 FPS**）；256 槽 4 路组相联公式 AST 缓存 + 内联小缓冲 + Murmur3 哈希雪崩；32 槽图表场景 + 16 槽离屏位图缓存 + 2-Pass GDI+/GDI 分层光栅化（多图滚动 **1,300 FPS**）；零堆分配流式侧边栏绘制（**0.48 ms/帧**）；纯阅读模式延迟同步与按文档大小自适应编辑防抖（100–260 ms）。
+
+          ### 3. 文件可靠性、专业批注升级与原生打印/PDF 导出
+          - **原子写入与编码保真**：所有 `.md` / `.ini` / `.mdnote` 均通过临时文件 + `FlushFileBuffers` + `MoveFileExW` 原子替换；严格校验编辑器缓冲区同步并完整保留原编码（UTF-8 / BOM / UTF-16 LE/BE / ANSI）及换行符（CRLF / LF）。
+          - **专业批注保护与复习笔记导出**：关闭/切换文档独立检查未保存批注；文本锚点重定位避免修改原文导致批注错位；新增 `标注 -> 导出批注为复习笔记 (.md)...`。
+          - **原生矢量分页打印 / PDF 导出（`Ctrl+P`，`src/print.c`）**：智能防截断分页与孤立标题避让，配合系统 PDF 打印机直接输出矢量 PDF；HTML 导出保留 `<code class="language-...">` 并内嵌矢量 `<svg>` 图表。
+          - **增强 2D 公式与 Markdown 扩展**：新增 `\boxed`、`\cancel`、`\overbrace`/`\underbrace`、`\overset`/`\underset`、`\textcolor`、`\phantom`、`\tag` 公式编号、`[TOC]` 自动目录展开及 `<img width height>` 尺寸控制。
           '@
           $notes.Replace('__TAG__', $tag) | Set-Content -Path release_notes.md -Encoding utf8
 

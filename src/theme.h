@@ -87,6 +87,7 @@ typedef struct Theme {
 } Theme;
 
 typedef struct CachedFont {
+    uint32_t key;        /* packed (family, px_height, bold, italic, underline, strike) for O(1) lookup */
     int      family;     /* 0 = sans, 1 = mono, 2 = math */
     int      px_height;
     int      weight;
@@ -97,10 +98,16 @@ typedef struct CachedFont {
     int      tm_height;
     int      tm_ascent;
     int      tm_ave_char_w;
-    uint8_t* sym_cache;  /* lazy 736-byte 2-bit cache for 0x0370..0x03FF & 0x2010..0x2AFF */
+    uint8_t  has_widths;     /* 1 = ascii_w[96] populated via GetCharWidth32W */
+    uint8_t  cjk_uniform;    /* 1 = CJK ideographs 0x4E00..0x9FFF share advance cjk_w */
+    uint8_t  is_fixed_ascii; /* 1 = printable ASCII shares identical advance ascii_w[0] */
+    uint16_t cjk_w;
+    uint16_t ascii_w[96];    /* exact advance widths for U+0020..U+007E */
+    uint8_t* sym_cache;      /* lazy 736-byte 2-bit cache for 0x0370..0x03FF & 0x2010..0x2AFF */
 } CachedFont;
 
-#define FONT_CACHE_MAX 96
+#define FONT_CACHE_MAX  96
+#define FONT_HASH_SLOTS 256
 
 typedef struct FontCache {
     WCHAR      sans_face[LF_FACESIZE];
@@ -112,6 +119,7 @@ typedef struct FontCache {
     int        zoom_pct;
     CachedFont entries[FONT_CACHE_MAX];
     int        count;
+    int16_t    hash_idx[FONT_HASH_SLOTS]; /* open-addressed index into entries[], -1 = empty */
 } FontCache;
 
 /* Embedded (RCDATA 101/102 XPMath) + external fonts\*.ttf/.otf private GDI loader (Win2000/XP+) */
@@ -141,5 +149,8 @@ const CachedFont* font_cache_for_run(FontCache* fc, HDC hdc, uint32_t style, int
 
 /* O(1) cached check whether symbol char c is missing from CachedFont (needs XPMath fallback) */
 int          cached_font_needs_math_fb(const CachedFont* cf, HDC hdc, WCHAR c);
+
+/* Fast zero-GDI text advance width using cached ASCII/CJK table; returns -1 if GDI fallback needed */
+int          cached_font_measure_fast(const CachedFont* cf, const WCHAR* s, int len);
 
 #endif /* THEME_H */

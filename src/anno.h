@@ -32,6 +32,13 @@ typedef struct AnnoHighlight {
     COLORREF color;
     uint8_t  flags; /* ANNO_STYLE_* */
     uint32_t seq;
+    /* Text anchor for resilient relocation when original Markdown is edited */
+    uint8_t  anchor_len;
+    uint8_t  pre_len;
+    uint8_t  post_len;
+    WCHAR    anchor_text[48];
+    WCHAR    anchor_pre[16];
+    WCHAR    anchor_post[16];
 } AnnoHighlight;
 
 /* Stored in 1/10th logical px relative to (layout.content_x, 0) at 96 DPI & 100% zoom */
@@ -140,6 +147,15 @@ void anno_clear_highlights(AnnoDoc* ad);
 void anno_clear_strokes(AnnoDoc* ad);
 void anno_clear_all(AnnoDoc* ad);
 int  anno_has_any(const AnnoDoc* ad);
+int  anno_has_unsaved(const AnnoDoc* ad);
+
+/* Capture / relocate text highlight anchors when document text changes */
+void anno_capture_anchors(AnnoDoc* ad, const WCHAR* flat_text, size_t flat_len);
+int  anno_relocate_anchors(AnnoDoc* ad, const WCHAR* flat_text, size_t flat_len);
+
+/* Export highlighted/annotated excerpts into standalone UTF-8 Markdown review notes */
+char* anno_export_markdown(const AnnoDoc* ad, const WCHAR* flat_text, size_t flat_len,
+                           const WCHAR* doc_title, size_t* out_len);
 
 /* Highlight / rich text annotation operations (bg, fg font color, underline, wavy, strike) */
 int  anno_add_text_style(AnnoDoc* ad, uint32_t flat_a, uint32_t flat_b, COLORREF color, uint8_t flags);

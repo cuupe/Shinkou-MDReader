@@ -1,5 +1,6 @@
 #include "layout.h"
 #include "math_render.h"
+#include "diagram/diagram.h"
 
 static int grow_arr(void** p, uint32_t* cap, uint32_t need, size_t sz) {
     uint32_t nc;
@@ -51,6 +52,46 @@ static int is_break_after(WCHAR c) {
            c == 0x300F || c == 0xFF09 || c == 0x3011;
 }
 
+/* Fast user-mode line-fit using CachedFont ASCII/CJK width tables (zero GDI syscalls!).
+ * Returns >= 0 fit count when handled purely in user-mode; returns -1 to fall back to GDI. */
+static int measure_fit_fast(const CachedFont* cf, const WCHAR* s, int len, int max_w, int* out_w) {
+    int i = 0, w = 0;
+    if (!cf || !cf->has_widths) return -1;
+    if (len <= 0) {
+        if (out_w) *out_w = 0;
+        return 0;
+    }
+    if (len > 512) len = 512;
+    if (max_w < 1) max_w = 1;
+
+    if (cf->is_fixed_ascii) {
+        int fw = (int)cf->ascii_w[0];
+        while (i < len) {
+            WCHAR c = s[i];
+            int cw;
+            if (c >= 0x20 && c <= 0x7E) cw = fw;
+            else if (cf->cjk_uniform && c >= 0x4E00 && c <= 0x9FFF) cw = (int)cf->cjk_w;
+            else return -1;
+            if (w + cw > max_w) break;
+            w += cw;
+            i++;
+        }
+    } else {
+        while (i < len) {
+            WCHAR c = s[i];
+            int cw;
+            if (c >= 0x20 && c <= 0x7E) cw = (int)cf->ascii_w[c - 0x20];
+            else if (cf->cjk_uniform && c >= 0x4E00 && c <= 0x9FFF) cw = (int)cf->cjk_w;
+            else return -1;
+            if (w + cw > max_w) break;
+            w += cw;
+            i++;
+        }
+    }
+    if (out_w) *out_w = w;
+    return i;
+}
+
 /* Measure how many chars fit in max_w using XP-native GetTextExtentExPointW */
 static int measure_fit(HDC hdc, const WCHAR* s, int len, int max_w, int* out_w) {
     SIZE sz;
@@ -99,24 +140,43 @@ static int choose_wrap_len(const WCHAR* s, int len, int fit, int at_line_start) 
 }
 
 typedef struct WrapCtx {
-    DocLayout* lo;
-    MdDoc*     doc;
-    HDC        hdc;
-    FontCache* fc;
-    int        x_left;
-    int        max_w;
-    int        heading_level;
-    int        align;         /* ALIGN_LEFT / CENTER / RIGHT */
-    int        line_spacing;  /* extra px between lines */
-    int        cur_y;
-    int        cur_x;
-    uint32_t   line_seg_start;
-    int        line_max_ascent;
-    int        line_max_descent;
-    int        line_has_content;
-    uint32_t   first_line_idx;
-    uint32_t   emitted_lines;
+    DocLayout*        lo;
+    MdDoc*            doc;
+    HDC               hdc;
+    FontCache*        fc;
+    const CachedFont* base_f;
+    HFONT             cur_hfont;
+    HGDIOBJ           saved_hfont;
+    int               x_left;
+    int               max_w;
+    int               heading_level;
+    int               align;         /* ALIGN_LEFT / CENTER / RIGHT */
+    int               line_spacing;  /* extra px between lines */
+    int               cur_y;
+    int               cur_x;
+    uint32_t          line_seg_start;
+    int               line_max_ascent;
+    int               line_max_descent;
+    int               line_has_content;
+    uint32_t          first_line_idx;
+    uint32_t          emitted_lines;
 } WrapCtx;
+
+static void wc_select_font(WrapCtx* wc, HFONT hf) {
+    if (wc->cur_hfont != hf) {
+        HGDIOBJ prev = SelectObject(wc->hdc, hf);
+        if (!wc->saved_hfont) wc->saved_hfont = prev;
+        wc->cur_hfont = hf;
+    }
+}
+
+static void wc_restore_font(WrapCtx* wc) {
+    if (wc->saved_hfont) {
+        SelectObject(wc->hdc, wc->saved_hfont);
+        wc->saved_hfont = NULL;
+        wc->cur_hfont = NULL;
+    }
+}
 
 static void wrap_flush_line(WrapCtx* wc, int force_empty) {
     DocLayout* lo = wc->lo;
@@ -126,7 +186,8 @@ static void wrap_flush_line(WrapCtx* wc, int force_empty) {
 
     if (!wc->line_has_content && !force_empty) return;
 
-    base_f = font_cache_for_run(wc->fc, wc->hdc, 0, wc->heading_level, 0);
+    base_f = wc->base_f ? wc->base_f : font_cache_for_run(wc->fc, wc->hdc, 0, wc->heading_level, 0);
+    wc->base_f = base_f;
     if (wc->line_max_ascent < base_f->tm_ascent) wc->line_max_ascent = base_f->tm_ascent;
     if (wc->line_max_descent < (base_f->tm_height - base_f->tm_ascent))
         wc->line_max_descent = base_f->tm_height - base_f->tm_ascent;
@@ -196,8 +257,20 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
             md_doc_ensure_image(doc, r->img_idx);
             im = &doc->images[r->img_idx];
             if (im->hbmp && im->width > 0 && im->height > 0) {
-                iw = MulDiv(im->width, wc->fc->dpi * wc->fc->zoom_pct, 9600);
-                ih = MulDiv(im->height, wc->fc->dpi * wc->fc->zoom_pct, 9600);
+                int log_w = im->width;
+                int log_h = im->height;
+                if (im->req_w > 0 && im->req_h > 0) {
+                    log_w = im->req_w;
+                    log_h = im->req_h;
+                } else if (im->req_w > 0) {
+                    log_h = MulDiv(im->height, im->req_w, im->width);
+                    log_w = im->req_w;
+                } else if (im->req_h > 0) {
+                    log_w = MulDiv(im->width, im->req_h, im->height);
+                    log_h = im->req_h;
+                }
+                iw = MulDiv(log_w, wc->fc->dpi * wc->fc->zoom_pct, 9600);
+                ih = MulDiv(log_h, wc->fc->dpi * wc->fc->zoom_pct, 9600);
                 if (iw > wc->max_w) {
                     ih = MulDiv(ih, wc->max_w, iw);
                     iw = wc->max_w;
@@ -288,7 +361,6 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
 
         {
             const CachedFont* cf = font_cache_for_run(wc->fc, wc->hdc, r->style, wc->heading_level, 0);
-            HGDIOBJ old = SelectObject(wc->hdc, cf->hfont);
             const WCHAR* txt = doc->pool.data + r->text_off;
             uint32_t pos = 0;
             int extra_pad = (r->style & (RUN_CODE | RUN_KBD)) ? code_pad * 2 : 0;
@@ -303,6 +375,7 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
                     int rem_len = (int)(r->text_len - pos);
                     int avail_w = (wc->x_left + wc->max_w) - wc->cur_x - extra_pad;
                     int seg_w = 0, fit, take;
+                    int used_fast = 0;
 
                     if (avail_w <= 8 && wc->line_has_content) {
                         wrap_flush_line(wc, 0);
@@ -310,7 +383,13 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
                     }
                     if (avail_w < 8) avail_w = wc->max_w;
 
-                    fit  = measure_fit(wc->hdc, txt + pos, rem_len, avail_w, &seg_w);
+                    fit = measure_fit_fast(cf, txt + pos, rem_len, avail_w, &seg_w);
+                    if (fit >= 0) {
+                        used_fast = 1;
+                    } else {
+                        wc_select_font(wc, cf->hfont);
+                        fit = measure_fit(wc->hdc, txt + pos, rem_len, avail_w, &seg_w);
+                    }
                     take = choose_wrap_len(txt + pos, rem_len, fit, !wc->line_has_content);
 
                     if (take == 0) {
@@ -320,9 +399,15 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
                     }
 
                     if (take != fit) {
-                        SIZE sz = {0, 0};
-                        GetTextExtentPoint32W(wc->hdc, txt + pos, take, &sz);
-                        seg_w = sz.cx;
+                        int fw = used_fast ? cached_font_measure_fast(cf, txt + pos, take) : -1;
+                        if (fw >= 0) {
+                            seg_w = fw;
+                        } else {
+                            SIZE sz = {0, 0};
+                            wc_select_font(wc, cf->hfont);
+                            GetTextExtentPoint32W(wc->hdc, txt + pos, take, &sz);
+                            seg_w = sz.cx;
+                        }
                     }
 
                     if (grow_arr((void**)&lo->segs, &lo->seg_cap, lo->seg_count + 1, sizeof(LayoutSeg))) {
@@ -352,13 +437,13 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
                     }
                 }
             }
-            SelectObject(wc->hdc, old);
         }
     }
 
     if (wc->line_has_content) {
         wrap_flush_line(wc, 0);
     }
+    wc_restore_font(wc);
 }
 
 /* Measure natural single-line width of runs (for table column auto-sizing) */
@@ -379,12 +464,17 @@ static int measure_runs_natural_w(MdDoc* doc, HDC hdc, FontCache* fc, uint32_t r
         }
         {
             const CachedFont* cf = font_cache_for_run(fc, hdc, r->style, 0, 0);
-            HGDIOBJ old = SelectObject(hdc, cf->hfont);
-            SIZE sz = {0, 0};
             int len = (int)(r->text_len > 256 ? 256 : r->text_len);
-            GetTextExtentPoint32W(hdc, doc->pool.data + r->text_off, len, &sz);
-            SelectObject(hdc, old);
-            total += sz.cx + ((r->style & (RUN_CODE | RUN_KBD)) ? code_pad : 0);
+            int fw = cached_font_measure_fast(cf, doc->pool.data + r->text_off, len);
+            if (fw >= 0) {
+                total += fw + ((r->style & (RUN_CODE | RUN_KBD)) ? code_pad : 0);
+            } else {
+                HGDIOBJ old = SelectObject(hdc, cf->hfont);
+                SIZE sz = {0, 0};
+                GetTextExtentPoint32W(hdc, doc->pool.data + r->text_off, len, &sz);
+                SelectObject(hdc, old);
+                total += sz.cx + ((r->style & (RUN_CODE | RUN_KBD)) ? code_pad : 0);
+            }
         }
     }
     return total;
@@ -415,6 +505,14 @@ void layout_build(DocLayout* lo, MdDoc* doc, HDC hdc, FontCache* fc,
 
     lo->content_x = content_x;
     lo->content_w = content_w;
+
+    /* Pre-reserve layout arrays & flat_text to eliminate realloc storms on large documents */
+    if (doc->block_count > 0) {
+        grow_arr((void**)&lo->blocks, &lo->block_cap, doc->block_count, sizeof(LayoutBlock));
+        grow_arr((void**)&lo->lines,  &lo->line_cap,  doc->block_count * 2 + doc->code_line_count + 64, sizeof(LayoutLine));
+        grow_arr((void**)&lo->segs,   &lo->seg_cap,   doc->run_count + doc->block_count + 64, sizeof(LayoutSeg));
+        xp_wbuf_reserve(&lo->flat_text, (size_t)doc->char_count + (size_t)doc->block_count * 2 + 128);
+    }
 
     y = font_scale_px(fc, 24);
 
@@ -590,6 +688,127 @@ void layout_build(DocLayout* lo, MdDoc* doc, HDC hdc, FontCache* fc,
             }
             y += pad_v;
             lb->y_bottom = y;
+        } else if (db->type == BLK_DIAGRAM) {
+            const CachedFont* cf = font_cache_get(fc, hdc, 1, 13, 0, 0, 0, 0);
+            const CachedFont* hf = font_cache_get(fc, hdc, 0, 12, 1, 0, 0, 0);
+            const WCHAR* lang_s = (db->extra_len > 0) ? (doc->pool.data + db->extra_off) : L"mermaid";
+            const WCHAR* src_s  = (db->diag_src_len > 0) ? (doc->pool.data + db->diag_src_off) : L"";
+            const DiagScene* sc = diagram_cache_get_metrics(lang_s, db->extra_len, src_s, db->diag_src_len,
+                                                            hdc, fc);
+            int hdr_h  = hf->tm_height + font_scale_px(fc, 12);
+            int pad_v  = font_scale_px(fc, 12);
+            int btn_h  = hdr_h - font_scale_px(fc, 8);
+            int btn_gap = font_scale_px(fc, 6);
+            int btn_y  = y + font_scale_px(fc, 4);
+            int rx     = lb->x_right - font_scale_px(fc, 8);
+            int w_copy = font_scale_px(fc, 52);
+            int w_src  = font_scale_px(fc, 52);
+            int w_zoom = font_scale_px(fc, 52);
+            int w_svg  = font_scale_px(fc, 44);
+            int show_code = 0;
+
+            lb->code_header_h = hdr_h;
+
+            /* Lay out right-aligned diagram toolbar buttons: [Zoom] [SVG] [Source] [Copy] */
+            lb->copy_btn_rc.right  = rx;
+            lb->copy_btn_rc.left   = rx - w_copy;
+            lb->copy_btn_rc.top    = btn_y;
+            lb->copy_btn_rc.bottom = btn_y + btn_h;
+            rx = lb->copy_btn_rc.left - btn_gap;
+
+            lb->diag_btn_src_rc.right  = rx;
+            lb->diag_btn_src_rc.left   = rx - w_src;
+            lb->diag_btn_src_rc.top    = btn_y;
+            lb->diag_btn_src_rc.bottom = btn_y + btn_h;
+            rx = lb->diag_btn_src_rc.left - btn_gap;
+
+            if (sc && !sc->has_error && !sc->unsupported) {
+                lb->diag_btn_svg_rc.right  = rx;
+                lb->diag_btn_svg_rc.left   = rx - w_svg;
+                lb->diag_btn_svg_rc.top    = btn_y;
+                lb->diag_btn_svg_rc.bottom = btn_y + btn_h;
+                rx = lb->diag_btn_svg_rc.left - btn_gap;
+
+                lb->diag_btn_zoom_rc.right  = rx;
+                lb->diag_btn_zoom_rc.left   = rx - w_zoom;
+                lb->diag_btn_zoom_rc.top    = btn_y;
+                lb->diag_btn_zoom_rc.bottom = btn_y + btn_h;
+            }
+
+            y += hdr_h;
+
+            if (!sc || sc->unsupported) {
+                lb->diag_mode = 3;
+                lb->diag_banner_h = hf->tm_height + font_scale_px(fc, 12);
+                y += lb->diag_banner_h;
+                show_code = 1;
+            } else if (sc->has_error) {
+                lb->diag_mode = 2;
+                lb->diag_error_line = sc->error_line;
+                lb->diag_banner_h = hf->tm_height * 2 + font_scale_px(fc, 16);
+                y += lb->diag_banner_h;
+                show_code = 1;
+            } else if (db->diag_show_source) {
+                lb->diag_mode = 1;
+                show_code = 1;
+            } else {
+                int avail_w = blk_w - font_scale_px(fc, 24);
+                int nat_w   = font_scale_px(fc, sc->width);
+                int nat_h   = font_scale_px(fc, sc->height);
+                int draw_w  = nat_w;
+                int draw_h  = nat_h;
+                if (avail_w < 80) avail_w = 80;
+                if (draw_w > avail_w && draw_w > 0) {
+                    draw_h = MulDiv(draw_h, avail_w, draw_w);
+                    draw_w = avail_w;
+                }
+                if (draw_w < 40) draw_w = 40;
+                if (draw_h < 40) draw_h = 40;
+
+                lb->diag_mode   = 0;
+                lb->diag_draw_w = draw_w;
+                lb->diag_draw_h = draw_h;
+                lb->diag_draw_x = blk_x + (blk_w - draw_w) / 2;
+                lb->diag_draw_y = y + pad_v;
+                lb->line_start  = lo->line_count;
+                lb->line_count  = 0;
+                y += pad_v + draw_h + pad_v;
+            }
+
+            if (show_code) {
+                int digits = 2;
+                uint32_t tmpn = db->aux_count;
+                int line_h = cf->tm_height + font_scale_px(fc, 4);
+                uint32_t ln;
+                while (tmpn >= 100) { digits++; tmpn /= 10; }
+                lb->code_gutter_w = (digits + 1) * cf->tm_ave_char_w + font_scale_px(fc, 14);
+                y += pad_v;
+                lb->line_start = lo->line_count;
+                lb->line_count = 0;
+                for (ln = 0; ln < db->aux_count; ln++) {
+                    const DocCodeLine* cl = &doc->code_lines[db->aux_start + ln];
+                    if (grow_arr((void**)&lo->lines, &lo->line_cap, lo->line_count + 1, sizeof(LayoutLine))) {
+                        LayoutLine* ll = &lo->lines[lo->line_count++];
+                        ll->y             = y;
+                        ll->height        = line_h;
+                        ll->baseline      = cf->tm_ascent + font_scale_px(fc, 2);
+                        ll->seg_start     = 0;
+                        ll->seg_count     = 0;
+                        ll->code_line_idx = (int32_t)(db->aux_start + ln);
+                        ll->code_line_num = (int32_t)(ln + 1);
+                        ll->flat_pos      = (uint32_t)lo->flat_text.len;
+                        ll->flat_len      = cl->text_len;
+                        if (cl->text_len > 0) {
+                            xp_wbuf_append(&lo->flat_text, doc->pool.data + cl->text_off, cl->text_len);
+                        }
+                        xp_wbuf_append_ch(&lo->flat_text, L'\n');
+                        lb->line_count++;
+                    }
+                    y += line_h;
+                }
+                y += pad_v;
+            }
+            lb->y_bottom = y;
         } else if (db->type == BLK_TABLE) {
             uint32_t cols = db->extra_len;
             uint32_t rows = db->aux_count;
@@ -751,16 +970,17 @@ int layout_get_block_y(const DocLayout* lo, uint32_t doc_block_idx) {
 }
 
 int layout_active_toc_index(const DocLayout* lo, const MdDoc* doc, int scroll_y) {
-    int active = -1;
-    uint32_t i;
+    uint32_t lo_i = 0, hi_i;
     int probe = scroll_y + 40;
     if (!lo || !doc || doc->toc_count == 0) return -1;
-    for (i = 0; i < doc->toc_count; i++) {
-        int hy = layout_get_block_y(lo, doc->toc[i].block_idx);
-        if (hy <= probe) active = (int)i;
-        else break;
+    /* Binary search O(log H) over monotonically increasing heading Y positions */
+    hi_i = doc->toc_count;
+    while (lo_i < hi_i) {
+        uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+        if (layout_get_block_y(lo, doc->toc[mid].block_idx) <= probe) lo_i = mid + 1;
+        else hi_i = mid;
     }
-    return active;
+    return (lo_i > 0) ? (int)(lo_i - 1) : -1;
 }
 
 /* Measure character index within text[0..len) closest to local offset dx */
@@ -805,6 +1025,7 @@ static int hit_test_lines(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCa
                     out->valid    = 1;
                     out->flat_pos = seg->flat_pos + off;
                     out->link_idx = (seg->style & RUN_LINK) ? seg->link_idx : -1;
+                    out->img_idx  = (seg->style & RUN_IMAGE) ? seg->img_idx : -1;
                     return 1;
                 }
             }
@@ -821,6 +1042,11 @@ static int hit_test_lines(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCa
     return 0;
 }
 
+static int pt_in_rc(const RECT* r, int x, int y) {
+    return (r->right > r->left && r->bottom > r->top &&
+            x >= r->left && x <= r->right && y >= r->top && y <= r->bottom);
+}
+
 void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* fc,
                      int doc_x, int doc_y, HitResult* out) {
     uint32_t bi;
@@ -828,6 +1054,9 @@ void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* 
     out->flat_pos = 0;
     out->link_idx = -1;
     out->copy_block_idx = -1;
+    out->img_idx = -1;
+    out->diag_block_idx = -1;
+    out->diag_btn = DIAG_BTN_NONE;
     out->layout_blk_idx = -1;
 
     if (!lo || !doc || lo->block_count == 0) return;
@@ -844,14 +1073,36 @@ void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* 
         const DocBlock* db = &doc->blocks[lb->doc_block_idx];
         out->layout_blk_idx = (int32_t)bi;
 
-        if (db->type == BLK_CODE) {
-            if (doc_x >= lb->copy_btn_rc.left && doc_x <= lb->copy_btn_rc.right &&
-                doc_y >= lb->copy_btn_rc.top && doc_y <= lb->copy_btn_rc.bottom) {
+        if (db->type == BLK_CODE || db->type == BLK_DIAGRAM) {
+            if (db->type == BLK_DIAGRAM) {
+                out->diag_block_idx = (int32_t)lb->doc_block_idx;
+                if (pt_in_rc(&lb->copy_btn_rc, doc_x, doc_y)) {
+                    out->copy_block_idx = (int32_t)lb->doc_block_idx;
+                    out->diag_btn = DIAG_BTN_COPY;
+                    out->valid = 1;
+                    return;
+                }
+                if (pt_in_rc(&lb->diag_btn_src_rc, doc_x, doc_y)) {
+                    out->diag_btn = DIAG_BTN_SOURCE;
+                    out->valid = 1;
+                    return;
+                }
+                if (pt_in_rc(&lb->diag_btn_zoom_rc, doc_x, doc_y)) {
+                    out->diag_btn = DIAG_BTN_ZOOM;
+                    out->valid = 1;
+                    return;
+                }
+                if (pt_in_rc(&lb->diag_btn_svg_rc, doc_x, doc_y)) {
+                    out->diag_btn = DIAG_BTN_SVG;
+                    out->valid = 1;
+                    return;
+                }
+            } else if (pt_in_rc(&lb->copy_btn_rc, doc_x, doc_y)) {
                 out->copy_block_idx = (int32_t)lb->doc_block_idx;
                 out->valid = 1;
                 return;
             }
-            {
+            if (lb->line_count > 0) {
                 const CachedFont* cf = font_cache_get(fc, hdc, 1, 13, 0, 0, 0, 0);
                 HGDIOBJ old = SelectObject(hdc, cf->hfont);
                 int code_x = lb->x_left + lb->code_gutter_w + font_scale_px(fc, 10);
@@ -932,12 +1183,15 @@ static int hover_test_lines(const DocLayout* lo, uint32_t line_start, uint32_t l
     return 0;
 }
 
-void layout_hover_test(const DocLayout* lo, const MdDoc* doc,
-                       int doc_x, int doc_y,
-                       int32_t* out_link_idx, int32_t* out_copy_blk) {
+void layout_hover_test_ex(const DocLayout* lo, const MdDoc* doc,
+                          int doc_x, int doc_y,
+                          int32_t* out_link_idx, int32_t* out_copy_blk,
+                          int32_t* out_diag_blk, int* out_diag_btn) {
     uint32_t bi;
     if (out_link_idx) *out_link_idx = -1;
     if (out_copy_blk) *out_copy_blk = -1;
+    if (out_diag_blk) *out_diag_blk = -1;
+    if (out_diag_btn) *out_diag_btn = DIAG_BTN_NONE;
     if (!lo || !doc || lo->block_count == 0) return;
 
     bi = layout_first_visible_block(lo, doc_y);
@@ -949,9 +1203,20 @@ void layout_hover_test(const DocLayout* lo, const MdDoc* doc,
         if (doc_y < lb->y_top || doc_y > lb->y_bottom) return;
 
         if (db->type == BLK_CODE) {
-            if (doc_x >= lb->copy_btn_rc.left && doc_x <= lb->copy_btn_rc.right &&
-                doc_y >= lb->copy_btn_rc.top && doc_y <= lb->copy_btn_rc.bottom) {
+            if (pt_in_rc(&lb->copy_btn_rc, doc_x, doc_y)) {
                 if (out_copy_blk) *out_copy_blk = (int32_t)lb->doc_block_idx;
+            }
+        } else if (db->type == BLK_DIAGRAM) {
+            if (out_diag_blk) *out_diag_blk = (int32_t)lb->doc_block_idx;
+            if (pt_in_rc(&lb->copy_btn_rc, doc_x, doc_y)) {
+                if (out_copy_blk) *out_copy_blk = (int32_t)lb->doc_block_idx;
+                if (out_diag_btn) *out_diag_btn = DIAG_BTN_COPY;
+            } else if (pt_in_rc(&lb->diag_btn_src_rc, doc_x, doc_y)) {
+                if (out_diag_btn) *out_diag_btn = DIAG_BTN_SOURCE;
+            } else if (pt_in_rc(&lb->diag_btn_zoom_rc, doc_x, doc_y)) {
+                if (out_diag_btn) *out_diag_btn = DIAG_BTN_ZOOM;
+            } else if (pt_in_rc(&lb->diag_btn_svg_rc, doc_x, doc_y)) {
+                if (out_diag_btn) *out_diag_btn = DIAG_BTN_SVG;
             }
         } else if (db->type == BLK_TABLE) {
             uint32_t ci;
@@ -973,17 +1238,10 @@ void layout_hover_test(const DocLayout* lo, const MdDoc* doc,
     }
 }
 
-/* Locate document Y for a flat_pos using binary search over layout->lines */
-static int find_y_for_flat_pos(const DocLayout* lo, uint32_t flat_pos) {
-    uint32_t lo_i = 0, hi_i = lo->line_count;
-    if (hi_i == 0) return 0;
-    while (lo_i < hi_i) {
-        uint32_t mid = lo_i + (hi_i - lo_i) / 2;
-        if (lo->lines[mid].flat_pos + lo->lines[mid].flat_len < flat_pos) lo_i = mid + 1;
-        else hi_i = mid;
-    }
-    if (lo_i >= lo->line_count) lo_i = lo->line_count - 1;
-    return lo->lines[lo_i].y;
+void layout_hover_test(const DocLayout* lo, const MdDoc* doc,
+                       int doc_x, int doc_y,
+                       int32_t* out_link_idx, int32_t* out_copy_blk) {
+    layout_hover_test_ex(lo, doc, doc_x, doc_y, out_link_idx, out_copy_blk, NULL, NULL);
 }
 
 int layout_find_all(const DocLayout* lo, const WCHAR* query, size_t qlen,
@@ -991,32 +1249,67 @@ int layout_find_all(const DocLayout* lo, const WCHAR* query, size_t qlen,
     FindMatch* arr = NULL;
     uint32_t cap = 0, cnt = 0;
     const WCHAR* hay;
-    size_t hlen, i;
-    WCHAR first_lo;
+    size_t hlen, i, limit;
+    WCHAR qlo_buf[256];
+    WCHAR* qlo = qlo_buf;
+    WCHAR first_lo, last_lo;
+    uint32_t line_cur = 0;
 
     *out_matches = NULL;
     *out_count = 0;
     if (!lo || !query || qlen == 0 || lo->flat_text.len < qlen) return 0;
 
+    if (qlen > 256) {
+        qlo = (WCHAR*)xp_malloc(qlen * sizeof(WCHAR));
+        if (!qlo) return 0;
+    }
+    for (i = 0; i < qlen; i++) qlo[i] = xp_towlower(query[i]);
+
     hay = lo->flat_text.data;
     hlen = lo->flat_text.len;
-    first_lo = xp_towlower(query[0]);
+    limit = hlen - qlen;
+    first_lo = qlo[0];
+    last_lo  = qlo[qlen - 1];
 
-    for (i = 0; i + qlen <= hlen; i++) {
-        if (xp_towlower(hay[i]) == first_lo) {
+    for (i = 0; i <= limit; i++) {
+        WCHAR c0 = hay[i];
+        if ((c0 == first_lo || (c0 >= L'A' && c0 <= L'Z' && (WCHAR)(c0 + 32) == first_lo)) &&
+            xp_towlower(hay[i + qlen - 1]) == last_lo) {
             size_t j = 1;
-            while (j < qlen && xp_towlower(hay[i + j]) == xp_towlower(query[j])) j++;
-            if (j == qlen) {
+            while (j + 1 < qlen && xp_towlower(hay[i + j]) == qlo[j]) j++;
+            if (j + 1 >= qlen) {
+                int dy = 0;
+                if (lo->line_count > 0) {
+                    /* Monotonic forward cursor (amortized O(1) per match vs O(log L) binary search) */
+                    while (line_cur + 1 < lo->line_count &&
+                           lo->lines[line_cur].flat_pos + lo->lines[line_cur].flat_len < (uint32_t)i) {
+                        if (line_cur + 16 < lo->line_count &&
+                            lo->lines[line_cur + 16].flat_pos + lo->lines[line_cur + 16].flat_len < (uint32_t)i) {
+                            /* Binary jump forward over large gaps */
+                            uint32_t l = line_cur + 16, r = lo->line_count;
+                            while (l < r) {
+                                uint32_t m = l + (r - l) / 2;
+                                if (lo->lines[m].flat_pos + lo->lines[m].flat_len < (uint32_t)i) l = m + 1;
+                                else r = m;
+                            }
+                            line_cur = (l < lo->line_count) ? l : (lo->line_count - 1);
+                            break;
+                        }
+                        line_cur++;
+                    }
+                    dy = lo->lines[line_cur].y;
+                }
                 if (!grow_arr((void**)&arr, &cap, cnt + 1, sizeof(FindMatch))) break;
                 arr[cnt].flat_start = (uint32_t)i;
                 arr[cnt].flat_len   = (uint32_t)qlen;
-                arr[cnt].doc_y      = find_y_for_flat_pos(lo, (uint32_t)i);
+                arr[cnt].doc_y      = dy;
                 cnt++;
                 i += qlen - 1;
                 if (cnt >= 5000) break; /* safety cap */
             }
         }
     }
+    if (qlo != qlo_buf) xp_free(qlo);
     *out_matches = arr;
     *out_count = (int)cnt;
     return (int)cnt;
@@ -1053,7 +1346,7 @@ WCHAR* layout_copy_code_block(const MdDoc* doc, uint32_t doc_block_idx, size_t* 
     if (out_len) *out_len = 0;
     if (!doc || doc_block_idx >= doc->block_count) return NULL;
     db = &doc->blocks[doc_block_idx];
-    if (db->type != BLK_CODE) return NULL;
+    if (db->type != BLK_CODE && db->type != BLK_DIAGRAM) return NULL;
 
     xp_wbuf_init(&out);
     for (i = 0; i < db->aux_count; i++) {

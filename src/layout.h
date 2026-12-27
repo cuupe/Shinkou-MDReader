@@ -57,7 +57,26 @@ typedef struct LayoutBlock {
     uint32_t col_count;
     int      admon_hdr_h;
     int      fm_key_w;
+    /* Diagram block layout & toolbar button geometry */
+    int      diag_draw_x;
+    int      diag_draw_y;
+    int      diag_draw_w;
+    int      diag_draw_h;
+    int      diag_banner_h;   /* > 0 if syntax error or unsupported banner shown */
+    int      diag_error_line; /* 1-based line highlighted in error fallback */
+    uint8_t  diag_mode;       /* 0=graphic, 1=source, 2=error, 3=unsupported */
+    RECT     diag_btn_src_rc;
+    RECT     diag_btn_zoom_rc;
+    RECT     diag_btn_svg_rc;
 } LayoutBlock;
+
+typedef enum DiagBtnId {
+    DIAG_BTN_NONE = 0,
+    DIAG_BTN_SOURCE,
+    DIAG_BTN_ZOOM,
+    DIAG_BTN_SVG,
+    DIAG_BTN_COPY
+} DiagBtnId;
 
 typedef struct FindMatch {
     uint32_t flat_start;
@@ -69,7 +88,10 @@ typedef struct HitResult {
     int      valid;
     uint32_t flat_pos;
     int32_t  link_idx;       /* >= 0 if hovering a link */
-    int32_t  copy_block_idx; /* >= 0 if hovering a code block [Copy] button (index into doc->blocks) */
+    int32_t  copy_block_idx; /* >= 0 if hovering a code/diagram [Copy] button (index into doc->blocks) */
+    int32_t  img_idx;        /* >= 0 if clicking an image */
+    int32_t  diag_block_idx; /* >= 0 if clicking a BLK_DIAGRAM block */
+    int      diag_btn;       /* DiagBtnId */
     int32_t  layout_blk_idx;
 } HitResult;
 
@@ -121,10 +143,14 @@ int    layout_active_toc_index(const DocLayout* lo, const MdDoc* doc, int scroll
 void   layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* fc,
                        int doc_x, int doc_y, HitResult* out);
 
-/* Zero-GDI O(log B) hover check for links & code [Copy] buttons on WM_MOUSEMOVE */
+/* Zero-GDI O(log B) hover check for links, code [Copy], & diagram toolbar buttons */
 void   layout_hover_test(const DocLayout* lo, const MdDoc* doc,
                          int doc_x, int doc_y,
                          int32_t* out_link_idx, int32_t* out_copy_blk);
+void   layout_hover_test_ex(const DocLayout* lo, const MdDoc* doc,
+                            int doc_x, int doc_y,
+                            int32_t* out_link_idx, int32_t* out_copy_blk,
+                            int32_t* out_diag_blk, int* out_diag_btn);
 
 /* Find all case-insensitive occurrences of query in flat_text */
 int    layout_find_all(const DocLayout* lo, const WCHAR* query, size_t qlen,

@@ -47,6 +47,8 @@ void* xp_malloc(size_t sz);
 void* xp_calloc(size_t n, size_t sz);
 void* xp_realloc(void* p, size_t sz);
 void  xp_free(void* p);
+void  __cdecl qsort(void* base, size_t num, size_t size,
+                    int (__cdecl *cmp)(const void*, const void*));
 
 /* String helpers (pure, zero-CRT) */
 size_t xp_strlen(const char* s);
@@ -67,7 +69,15 @@ WCHAR  xp_towlower(WCHAR c);
 
 /* Integer formatting (no stdio needed) */
 int    xp_int_to_wstr(int val, WCHAR* out, size_t cap);
+int    xp_int_to_str(int val, char* out, size_t cap);
 int    xp_uint_to_str(unsigned int val, char* out, size_t cap);
+
+/* Pure integer / fixed-point math (Zero-CRT, IA-32 safe, no float/64-bit div) */
+int    xp_isqrt(int v);
+int    xp_sin_q12(int deg10);      /* deg10 = degrees * 10, returns sin * 4096 */
+int    xp_cos_q12(int deg10);      /* deg10 = degrees * 10, returns cos * 4096 */
+int    xp_atan2_deg10(int dy, int dx); /* returns -1800..1800 (degrees * 10) */
+int    xp_parse_fixed100(const char* s, size_t len, int* out_val, size_t* out_consumed);
 
 /* Buffers */
 void   xp_buf_init(XpBuf* b);
@@ -76,6 +86,7 @@ int    xp_buf_reserve(XpBuf* b, size_t extra);
 int    xp_buf_append(XpBuf* b, const char* data, size_t len);
 int    xp_buf_append_str(XpBuf* b, const char* s);
 int    xp_buf_append_ch(XpBuf* b, char c);
+int    xp_buf_append_int(XpBuf* b, int val);
 
 void   xp_wbuf_init(XpWBuf* b);
 void   xp_wbuf_free(XpWBuf* b);
@@ -90,7 +101,10 @@ int    xp_wbuf_append_codepoint(XpWBuf* b, unsigned int cp);
 WCHAR* xp_utf8_to_wide(const char* s, size_t len, size_t* out_len);
 char*  xp_wide_to_utf8(const WCHAR* s, size_t len, size_t* out_len);
 char*  xp_read_file_as_utf8(const WCHAR* path, size_t* out_len, XpEncoding* out_enc);
+int    xp_detect_crlf(const char* utf8, size_t len);
 int    xp_write_file_bytes(const WCHAR* path, const void* data, size_t len);
+int    xp_write_file_atomic(const WCHAR* path, const void* data, size_t len);
+int    xp_write_file_encoded(const WCHAR* path, const char* utf8, size_t len, XpEncoding enc, int use_crlf);
 const WCHAR* xp_encoding_name(XpEncoding enc);
 
 /* High-resolution timer (milliseconds, XP-safe) */
@@ -109,7 +123,11 @@ BOOL   xp_alpha_blit_premul(HDC dst, int dx, int dy, int w, int h, HDC src, int 
 /* XP-safe GDI+ dynamic image loader (falls back to GDI LoadImageW for BMP) */
 void   xp_img_init(void);
 void   xp_img_shutdown(void);
+HMODULE xp_img_gdip_module(void);
 HBITMAP xp_img_load_file(const WCHAR* path, int* out_w, int* out_h);
+int    xp_img_save_bmp(HDC hdc, HBITMAP hbmp, int w, int h, const WCHAR* path);
+int    xp_img_save_png(HDC hdc, HBITMAP hbmp, int w, int h, const WCHAR* path);
+int    xp_img_copy_clipboard(HWND hwnd, HDC hdc, HBITMAP hbmp, int w, int h);
 
 /* Path utilities */
 void   xp_path_dirname(const WCHAR* filepath, WCHAR* dir_out, size_t cap);
