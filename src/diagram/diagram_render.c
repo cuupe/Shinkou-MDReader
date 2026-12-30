@@ -569,7 +569,8 @@ void diagram_render_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dth,
  * 16-Slot Offscreen Bitmap Render Cache (< 0.05 ms BitBlt during scrolling!)
  * ========================================================================= */
 
-#define DIAG_BMP_SLOTS 16
+#define DIAG_BMP_SLOTS     16
+#define DIAG_BMP_MAX_BYTES (24 * 1024 * 1024)
 
 typedef struct DiagBmpSlot {
     int             used;
@@ -580,6 +581,7 @@ typedef struct DiagBmpSlot {
     COLORREF        node_fill;
     int             w;
     int             h;
+    uint32_t        bytes;
     HDC             mem_dc;
     HBITMAP         bmp;
     HGDIOBJ         old_bmp;
@@ -587,17 +589,38 @@ typedef struct DiagBmpSlot {
 
 static DiagBmpSlot g_bmp_slots[DIAG_BMP_SLOTS];
 static uint32_t    g_bmp_stamp = 1;
+static uint32_t    g_bmp_total_bytes = 0;
+
+static void diag_bmp_slot_free(DiagBmpSlot* sl) {
+    if (sl->mem_dc) {
+        if (sl->old_bmp) SelectObject(sl->mem_dc, sl->old_bmp);
+        if (sl->bmp) DeleteObject(sl->bmp);
+        DeleteDC(sl->mem_dc);
+    }
+    if (g_bmp_total_bytes >= sl->bytes) g_bmp_total_bytes -= sl->bytes;
+    else g_bmp_total_bytes = 0;
+    memset(sl, 0, sizeof(DiagBmpSlot));
+}
+
+static void diag_blit_clipped(HDC hdc, int x, int y, int w, int h, HDC src_dc) {
+    RECT cb;
+    int bx0 = x, by0 = y, bx1 = x + w, by1 = y + h;
+    if (GetClipBox(hdc, &cb) != ERROR) {
+        if (bx0 < cb.left)   bx0 = cb.left;
+        if (by0 < cb.top)    by0 = cb.top;
+        if (bx1 > cb.right)  bx1 = cb.right;
+        if (by1 > cb.bottom) by1 = cb.bottom;
+        if (bx1 <= bx0 || by1 <= by0) return;
+    }
+    BitBlt(hdc, bx0, by0, bx1 - bx0, by1 - by0, src_dc, bx0 - x, by0 - y, SRCCOPY);
+}
 
 void diagram_bmp_cache_clear(void) {
     int i;
     for (i = 0; i < DIAG_BMP_SLOTS; i++) {
-        if (g_bmp_slots[i].mem_dc) {
-            if (g_bmp_slots[i].old_bmp) SelectObject(g_bmp_slots[i].mem_dc, g_bmp_slots[i].old_bmp);
-            if (g_bmp_slots[i].bmp) DeleteObject(g_bmp_slots[i].bmp);
-            DeleteDC(g_bmp_slots[i].mem_dc);
-        }
-        memset(&g_bmp_slots[i], 0, sizeof(DiagBmpSlot));
+        diag_bmp_slot_free(&g_bmp_slots[i]);
     }
+    g_bmp_total_bytes = 0;
     g_bmp_stamp = 1;
 }
 
@@ -622,7 +645,7 @@ void diagram_render_cached_hdc_ex(HDC hdc, const DiagScene* sc, const DiagTheme*
             sl->bg == bg && sl->node_fill == nf && sl->mem_dc) {
             if (sl->w == dst_w && sl->h == dst_h) {
                 sl->stamp = ++g_bmp_stamp;
-                BitBlt(hdc, x, y, dst_w, dst_h, sl->mem_dc, 0, 0, SRCCOPY);
+                diag_blit_clipped(hdc, x, y, dst_w, dst_h, sl->mem_dc);
                 return;
             }
             if (fast_scale && sl->w > 0 && sl->h > 0 && sl->stamp >= best_fb_st) {
@@ -646,12 +669,23 @@ void diagram_render_cached_hdc_ex(HDC hdc, const DiagScene* sc, const DiagTheme*
     {
         DiagBmpSlot* sl = &g_bmp_slots[victim];
         RECT rc = { 0, 0, dst_w, dst_h };
-        if (sl->mem_dc) {
-            if (sl->old_bmp) SelectObject(sl->mem_dc, sl->old_bmp);
-            if (sl->bmp) DeleteObject(sl->bmp);
-            DeleteDC(sl->mem_dc);
-            memset(sl, 0, sizeof(*sl));
+        uint32_t need_bytes = (uint32_t)dst_w * (uint32_t)dst_h * 4u;
+        diag_bmp_slot_free(sl);
+
+        /* Enforce total pixel memory budget (<= 24 MB) by evicting LRU slots */
+        while (g_bmp_total_bytes + need_bytes > DIAG_BMP_MAX_BYTES) {
+            int ev = -1;
+            uint32_t ev_st = 0xFFFFFFFFu;
+            for (i = 0; i < DIAG_BMP_SLOTS; i++) {
+                if (g_bmp_slots[i].used && g_bmp_slots[i].stamp < ev_st) {
+                    ev_st = g_bmp_slots[i].stamp;
+                    ev = i;
+                }
+            }
+            if (ev < 0) break;
+            diag_bmp_slot_free(&g_bmp_slots[ev]);
         }
+
         sl->mem_dc = CreateCompatibleDC(hdc);
         sl->bmp    = sl->mem_dc ? CreateCompatibleBitmap(hdc, dst_w, dst_h) : NULL;
         if (!sl->mem_dc || !sl->bmp) {
@@ -674,7 +708,9 @@ void diagram_render_cached_hdc_ex(HDC hdc, const DiagScene* sc, const DiagTheme*
         sl->node_fill = nf;
         sl->w         = dst_w;
         sl->h         = dst_h;
-        BitBlt(hdc, x, y, dst_w, dst_h, sl->mem_dc, 0, 0, SRCCOPY);
+        sl->bytes     = need_bytes;
+        g_bmp_total_bytes += need_bytes;
+        diag_blit_clipped(hdc, x, y, dst_w, dst_h, sl->mem_dc);
     }
 }
 

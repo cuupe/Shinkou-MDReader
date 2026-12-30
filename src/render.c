@@ -79,6 +79,43 @@ void render_bg_cache_free(RenderBgCache* bc) {
     memset(bc, 0, sizeof(*bc));
 }
 
+/* Cap raw background bitmap to max_dim (1600px) to avoid retaining 64-256MB 4K/8K bitmaps in RAM */
+static HBITMAP downscale_raw_bg_if_needed(HDC ref_dc, HBITMAP src, int* io_w, int* io_h, int max_dim) {
+    int w, h, nw, nh;
+    HDC scr = NULL, sdc, ddc;
+    HBITMAP dst;
+    if (!src || !io_w || !io_h) return src;
+    w = *io_w;
+    h = *io_h;
+    if (w <= max_dim && h <= max_dim) return src;
+    if (w >= h) { nw = max_dim; nh = MulDiv(h, max_dim, w); }
+    else        { nh = max_dim; nw = MulDiv(w, max_dim, h); }
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+
+    if (!ref_dc) { scr = GetDC(NULL); ref_dc = scr; }
+    sdc = CreateCompatibleDC(ref_dc);
+    ddc = CreateCompatibleDC(ref_dc);
+    dst = (sdc && ddc) ? CreateCompatibleBitmap(ref_dc, nw, nh) : NULL;
+    if (dst) {
+        HGDIOBJ os = SelectObject(sdc, src);
+        HGDIOBJ od = SelectObject(ddc, dst);
+        SetStretchBltMode(ddc, HALFTONE);
+        SetBrushOrgEx(ddc, 0, 0, NULL);
+        StretchBlt(ddc, 0, 0, nw, nh, sdc, 0, 0, w, h, SRCCOPY);
+        SelectObject(sdc, os);
+        SelectObject(ddc, od);
+        DeleteObject(src);
+        *io_w = nw;
+        *io_h = nh;
+        src = dst;
+    }
+    if (sdc) DeleteDC(sdc);
+    if (ddc) DeleteDC(ddc);
+    if (scr) ReleaseDC(NULL, scr);
+    return src;
+}
+
 void render_bg_cache_adopt_raw(RenderBgCache* bc, const WCHAR* path, HBITMAP hbmp, int w, int h) {
     if (!bc || !path || !hbmp || w <= 0 || h <= 0) {
         if (hbmp) DeleteObject(hbmp);
@@ -87,6 +124,7 @@ void render_bg_cache_adopt_raw(RenderBgCache* bc, const WCHAR* path, HBITMAP hbm
     bg_cache_free_view(bc);
     if (bc->raw_bmp)  { DeleteObject(bc->raw_bmp);  bc->raw_bmp = NULL; }
     if (bc->proc_bmp) { DeleteObject(bc->proc_bmp); bc->proc_bmp = NULL; }
+    hbmp = downscale_raw_bg_if_needed(NULL, hbmp, &w, &h, 1600);
     xp_wcscpy_s(bc->raw_path, MAX_PATH, path);
     bc->raw_bmp = hbmp;
     bc->raw_w   = w;
@@ -172,6 +210,7 @@ static void bg_cache_ensure(RenderBgCache* bc, HDC ref_dc,
         xp_wcscpy_s(bc->raw_path, MAX_PATH, path);
         bc->raw_bmp = xp_img_load_file(path, &bc->raw_w, &bc->raw_h);
         if (!bc->raw_bmp || bc->raw_w <= 0 || bc->raw_h <= 0) return;
+        bc->raw_bmp = downscale_raw_bg_if_needed(ref_dc, bc->raw_bmp, &bc->raw_w, &bc->raw_h, 1600);
     }
 
     if (opacity_pct < 10) opacity_pct = 10;
@@ -846,19 +885,243 @@ static const WCHAR* admon_label(uint8_t type) {
     }
 }
 
+/* =========================================================================
+ * Bounded LRU Scaled-Image DDB Cache (On-demand decode, <= 24 MB budget,
+ * 1:1 clipped BitBlt during scrolling, zero per-frame HALFTONE StretchBlt!)
+ * ========================================================================= */
+
+#define IMG_CACHE_SLOTS     48
+#define IMG_CACHE_MAX_BYTES (24 * 1024 * 1024)
+
+typedef struct ImgCacheSlot {
+    int          used;
+    uint32_t     stamp;
+    const MdDoc* doc;
+    int32_t      img_idx;
+    int          w;
+    int          h;
+    uint32_t     bytes;
+    HDC          mem_dc;
+    HBITMAP      bmp;
+    HGDIOBJ      old_bmp;
+} ImgCacheSlot;
+
+static ImgCacheSlot g_img_slots[IMG_CACHE_SLOTS];
+static uint32_t     g_img_stamp = 1;
+static uint32_t     g_img_total_bytes = 0;
+
+static void img_cache_slot_free(ImgCacheSlot* sl) {
+    if (sl->mem_dc) {
+        if (sl->old_bmp) SelectObject(sl->mem_dc, sl->old_bmp);
+        if (sl->bmp) DeleteObject(sl->bmp);
+        DeleteDC(sl->mem_dc);
+    }
+    if (g_img_total_bytes >= sl->bytes) g_img_total_bytes -= sl->bytes;
+    else g_img_total_bytes = 0;
+    memset(sl, 0, sizeof(ImgCacheSlot));
+}
+
+void render_img_cache_clear(void) {
+    int i;
+    for (i = 0; i < IMG_CACHE_SLOTS; i++) {
+        img_cache_slot_free(&g_img_slots[i]);
+    }
+    g_img_total_bytes = 0;
+    g_img_stamp = 1;
+}
+
+static int render_draw_cached_image(HDC hdc, const MdDoc* doc, int32_t img_idx,
+                                    int sx, int iy, int dst_w, int dst_h,
+                                    int clip_top, int clip_bot, int fast_scale, int is_print) {
+    int i, victim = 0, fallback_slot = -1;
+    uint32_t best_st = 0xFFFFFFFFu;
+    uint32_t best_fb_st = 0;
+    int by0, by1;
+
+    if (!hdc || !doc || img_idx < 0 || (uint32_t)img_idx >= doc->image_count) return 0;
+    if (dst_w <= 0 || dst_h <= 0) return 0;
+
+    /* Print/PDF path: never pollute screen DDB cache with printer-DC bitmaps! */
+    if (is_print) {
+        const DocImage* im = &doc->images[img_idx];
+        HBITMAP src_bmp = im->hbmp;
+        int owns_src = 0;
+        int src_w = im->width, src_h = im->height;
+        HDC scr, idc;
+        if (!src_bmp) {
+            src_bmp = md_doc_load_image_full(doc, img_idx, &src_w, &src_h);
+            if (!src_bmp || src_w <= 0 || src_h <= 0) {
+                if (src_bmp) DeleteObject(src_bmp);
+                return 0;
+            }
+            owns_src = 1;
+        }
+        scr = GetDC(NULL);
+        idc = CreateCompatibleDC(scr);
+        if (idc) {
+            HGDIOBJ ob = SelectObject(idc, src_bmp);
+            SetStretchBltMode(hdc, HALFTONE);
+            SetBrushOrgEx(hdc, 0, 0, NULL);
+            StretchBlt(hdc, sx, iy, dst_w, dst_h, idc, 0, 0, src_w, src_h, SRCCOPY);
+            SelectObject(idc, ob);
+            DeleteDC(idc);
+        }
+        if (scr) ReleaseDC(NULL, scr);
+        if (owns_src) DeleteObject(src_bmp);
+        return 1;
+    }
+
+    by0 = iy;
+    by1 = iy + dst_h;
+    if (by0 < clip_top) by0 = clip_top;
+    if (by1 > clip_bot) by1 = clip_bot;
+
+    for (i = 0; i < IMG_CACHE_SLOTS; i++) {
+        ImgCacheSlot* sl = &g_img_slots[i];
+        if (sl->used && sl->doc == doc && sl->img_idx == img_idx && sl->mem_dc) {
+            if (sl->w == dst_w && sl->h == dst_h) {
+                sl->stamp = ++g_img_stamp;
+                if (by1 > by0) {
+                    BitBlt(hdc, sx, by0, dst_w, by1 - by0, sl->mem_dc, 0, by0 - iy, SRCCOPY);
+                }
+                return 1;
+            }
+            if (fast_scale && sl->w > 0 && sl->h > 0 && sl->stamp >= best_fb_st) {
+                best_fb_st = sl->stamp;
+                fallback_slot = i;
+            }
+        }
+        if (!sl->used) { victim = i; best_st = 0; }
+        else if (sl->stamp < best_st) { best_st = sl->stamp; victim = i; }
+    }
+
+    /* During live resize/zoom, stretch any existing cached resolution instantaneously */
+    if (fast_scale && fallback_slot >= 0) {
+        ImgCacheSlot* sl = &g_img_slots[fallback_slot];
+        int old_mode = SetStretchBltMode(hdc, COLORONCOLOR);
+        StretchBlt(hdc, sx, iy, dst_w, dst_h, sl->mem_dc, 0, 0, sl->w, sl->h, SRCCOPY);
+        SetStretchBltMode(hdc, old_mode);
+        return 1;
+    }
+
+    /* Cache miss: decode on demand, scale into native DDB once, immediately free full-res HBITMAP */
+    {
+        const DocImage* im = &doc->images[img_idx];
+        HBITMAP src_bmp = im->hbmp;
+        int owns_src = 0;
+        int src_w = im->width;
+        int src_h = im->height;
+        uint32_t need_bytes;
+
+        if (!src_bmp) {
+            src_bmp = md_doc_load_image_full(doc, img_idx, &src_w, &src_h);
+            if (!src_bmp || src_w <= 0 || src_h <= 0) {
+                if (src_bmp) DeleteObject(src_bmp);
+                return 0;
+            }
+            owns_src = 1;
+        }
+
+        /* Skip caching absurdly huge target sizes (> 2400px); draw directly & free */
+        if (dst_w > 2400 || dst_h > 2400) {
+            HDC idc = CreateCompatibleDC(hdc);
+            if (idc) {
+                HGDIOBJ ob = SelectObject(idc, src_bmp);
+                SetStretchBltMode(hdc, fast_scale ? COLORONCOLOR : HALFTONE);
+                if (!fast_scale) SetBrushOrgEx(hdc, 0, 0, NULL);
+                StretchBlt(hdc, sx, iy, dst_w, dst_h, idc, 0, 0, src_w, src_h, SRCCOPY);
+                SelectObject(idc, ob);
+                DeleteDC(idc);
+            }
+            if (owns_src) DeleteObject(src_bmp);
+            return 1;
+        }
+
+        need_bytes = (uint32_t)dst_w * (uint32_t)dst_h * 4u;
+        img_cache_slot_free(&g_img_slots[victim]);
+
+        while (g_img_total_bytes + need_bytes > IMG_CACHE_MAX_BYTES) {
+            int ev = -1;
+            uint32_t ev_st = 0xFFFFFFFFu;
+            for (i = 0; i < IMG_CACHE_SLOTS; i++) {
+                if (g_img_slots[i].used && g_img_slots[i].stamp < ev_st) {
+                    ev_st = g_img_slots[i].stamp;
+                    ev = i;
+                }
+            }
+            if (ev < 0) break;
+            img_cache_slot_free(&g_img_slots[ev]);
+        }
+
+        {
+            ImgCacheSlot* sl = &g_img_slots[victim];
+            HDC sdc = CreateCompatibleDC(hdc);
+            sl->mem_dc = CreateCompatibleDC(hdc);
+            sl->bmp    = (sl->mem_dc && sdc) ? CreateCompatibleBitmap(hdc, dst_w, dst_h) : NULL;
+            if (sl->mem_dc && sl->bmp && sdc) {
+                HGDIOBJ os = SelectObject(sdc, src_bmp);
+                sl->old_bmp = SelectObject(sl->mem_dc, sl->bmp);
+                if (src_w == dst_w && src_h == dst_h) {
+                    BitBlt(sl->mem_dc, 0, 0, dst_w, dst_h, sdc, 0, 0, SRCCOPY);
+                } else {
+                    SetStretchBltMode(sl->mem_dc, HALFTONE);
+                    SetBrushOrgEx(sl->mem_dc, 0, 0, NULL);
+                    StretchBlt(sl->mem_dc, 0, 0, dst_w, dst_h, sdc, 0, 0, src_w, src_h, SRCCOPY);
+                }
+                SelectObject(sdc, os);
+                DeleteDC(sdc);
+                if (owns_src) DeleteObject(src_bmp);
+
+                sl->used    = 1;
+                sl->stamp   = ++g_img_stamp;
+                sl->doc     = doc;
+                sl->img_idx = img_idx;
+                sl->w       = dst_w;
+                sl->h       = dst_h;
+                sl->bytes   = need_bytes;
+                g_img_total_bytes += need_bytes;
+
+                if (by1 > by0) {
+                    BitBlt(hdc, sx, by0, dst_w, by1 - by0, sl->mem_dc, 0, by0 - iy, SRCCOPY);
+                }
+                return 1;
+            }
+            if (sdc) DeleteDC(sdc);
+            if (sl->bmp) DeleteObject(sl->bmp);
+            if (sl->mem_dc) DeleteDC(sl->mem_dc);
+            memset(sl, 0, sizeof(*sl));
+            if (owns_src) DeleteObject(src_bmp);
+        }
+    }
+    return 0;
+}
+
 static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                               uint32_t line_start, uint32_t line_count,
                               int heading_level, int in_quote, int in_table_hdr,
                               const Theme* th, FontCache* fc, const RenderViewState* st,
                               int clip_top, int clip_bot) {
     static const int H_SIZES[7] = { 16, 30, 24, 20, 17, 15, 14 };
-    uint32_t li;
+    uint32_t li = 0;
     int code_pad = font_scale_px(fc, 4);
     int log_px = H_SIZES[(heading_level >= 1 && heading_level <= 6) ? heading_level : 0];
     HFONT cur_hf = NULL;
     HGDIOBJ saved_hf = NULL;
 
-    for (li = 0; li < line_count; li++) {
+    /* Binary search first visible line O(log N) for huge paragraphs / lists */
+    if (line_count > 16) {
+        uint32_t lo_i = 0, hi_i = line_count;
+        int min_y = st->scroll_y + clip_top - 8;
+        while (lo_i < hi_i) {
+            uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+            const LayoutLine* mln = &lo->lines[line_start + mid];
+            if (mln->y + mln->height < min_y) lo_i = mid + 1;
+            else hi_i = mid;
+        }
+        li = lo_i;
+    }
+
+    for (; li < line_count; li++) {
         const LayoutLine* ln = &lo->lines[line_start + li];
         int ly = ln->y - st->scroll_y;
         uint32_t si;
@@ -874,18 +1137,9 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                 const DocImage* im = &doc->images[seg->img_idx];
                 int iy = ly + ln->baseline - seg->h;
                 if (iy < ly) iy = ly;
-                if (im->hbmp && im->width > 0 && im->height > 0) {
-                    HDC idc = CreateCompatibleDC(hdc);
-                    HGDIOBJ ob = SelectObject(idc, im->hbmp);
-                    if (im->width == seg->w && im->height == seg->h) {
-                        BitBlt(hdc, sx, iy, seg->w, seg->h, idc, 0, 0, SRCCOPY);
-                    } else {
-                        SetStretchBltMode(hdc, st->fast_interactive ? COLORONCOLOR : HALFTONE);
-                        if (!st->fast_interactive) SetBrushOrgEx(hdc, 0, 0, NULL);
-                        StretchBlt(hdc, sx, iy, seg->w, seg->h, idc, 0, 0, im->width, im->height, SRCCOPY);
-                    }
-                    SelectObject(idc, ob);
-                    DeleteDC(idc);
+                if (!im->load_failed && im->width > 0 && im->height > 0 &&
+                    render_draw_cached_image(hdc, doc, seg->img_idx, sx, iy, seg->w, seg->h,
+                                             clip_top, clip_bot, st->fast_interactive, st->is_print)) {
                     draw_frame_rect(hdc, sx, iy, seg->w, seg->h, th->tbl_border);
                 } else {
                     const CachedFont* cf = font_cache_for_run(fc, hdc, RUN_ITALIC, 0, 1);
@@ -1190,8 +1444,13 @@ void render_document(HDC hdc, int view_w, int view_h,
     }
 
     SetBkMode(hdc, TRANSPARENT);
-    if (!render_bg_image(hdc, view_w, view_h, cx0, cy0, cx1 - cx0, cy1 - cy0, th, st)) {
-        fill_solid(hdc, cx0, cy0, cx1 - cx0, cy1 - cy0, th->bg);
+    {
+        int is_sb_only = (st->has_clip && st->scroll_w > 0 && cx0 >= view_w - st->scroll_w);
+        if (!(is_sb_only && lo && lo->total_height > view_h)) {
+            if (!render_bg_image(hdc, view_w, view_h, cx0, cy0, cx1 - cx0, cy1 - cy0, th, st)) {
+                fill_solid(hdc, cx0, cy0, cx1 - cx0, cy1 - cy0, th->bg);
+            }
+        }
     }
 
     if (!doc || !lo || lo->block_count == 0) {
@@ -1391,7 +1650,19 @@ void render_document(HDC hdc, int view_w, int view_h,
                 IntersectClipRect(hdc, lb->x_left + 1, top + hdr_h + 1, lb->x_right - 1, bot - 1);
                 SelectObject(hdc, cf->hfont);
 
-                for (li = 0; li < lb->line_count; li++) {
+                li = 0;
+                if (lb->line_count > 16) {
+                    uint32_t lo_i = 0, hi_i = lb->line_count;
+                    int min_y = st->scroll_y + cy0 - 4;
+                    while (lo_i < hi_i) {
+                        uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+                        const LayoutLine* mln = &lo->lines[lb->line_start + mid];
+                        if (mln->y + mln->height < min_y) lo_i = mid + 1;
+                        else hi_i = mid;
+                    }
+                    li = lo_i;
+                }
+                for (; li < lb->line_count; li++) {
                     const LayoutLine* ln = &lo->lines[lb->line_start + li];
                     int ly = ln->y - st->scroll_y;
                     if (ly + ln->height < cy0 - 4) continue;
@@ -1561,8 +1832,19 @@ void render_document(HDC hdc, int view_w, int view_h,
                     SelectObject(hdc, cf->hfont);
                     {
                         int code_x = lb->x_left + lb->code_gutter_w + font_scale_px(fc, 10);
-                        uint32_t li;
-                        for (li = 0; li < lb->line_count; li++) {
+                        uint32_t li = 0;
+                        if (lb->line_count > 16) {
+                            uint32_t lo_i = 0, hi_i = lb->line_count;
+                            int min_y = st->scroll_y + cy0 - 4;
+                            while (lo_i < hi_i) {
+                                uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+                                const LayoutLine* mln = &lo->lines[lb->line_start + mid];
+                                if (mln->y + mln->height < min_y) lo_i = mid + 1;
+                                else hi_i = mid;
+                            }
+                            li = lo_i;
+                        }
+                        for (; li < lb->line_count; li++) {
                             const LayoutLine* ln = &lo->lines[lb->line_start + li];
                             int ly = ln->y - st->scroll_y;
                             if (ly + ln->height < cy0 - 4) continue;
@@ -1600,8 +1882,19 @@ void render_document(HDC hdc, int view_w, int view_h,
                 }
                 RestoreDC(hdc, saved);
             } else if (db->type == BLK_TABLE) {
-                uint32_t ci;
-                for (ci = 0; ci < lb->cell_count; ci++) {
+                uint32_t ci = 0;
+                if (lb->cell_count > 16) {
+                    uint32_t lo_i = 0, hi_i = lb->cell_count;
+                    int min_y = st->scroll_y + cy0 - 4;
+                    while (lo_i < hi_i) {
+                        uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+                        const LayoutCellBox* mcb = &lo->cells[lb->cell_start + mid];
+                        if (mcb->y + mcb->h < min_y) lo_i = mid + 1;
+                        else hi_i = mid;
+                    }
+                    ci = lo_i;
+                }
+                for (; ci < lb->cell_count; ci++) {
                     const LayoutCellBox* cb = &lo->cells[lb->cell_start + ci];
                     int cy = cb->y - st->scroll_y;
                     uint32_t row_idx = (lb->col_count > 0) ? (ci / lb->col_count) : 0;
@@ -1722,6 +2015,7 @@ static void free_stroke_scratch(void) {
 
 void render_cleanup_resources(void) {
     free_stroke_scratch();
+    render_img_cache_clear();
     diagram_bmp_cache_clear();
     diagram_cache_clear();
 }

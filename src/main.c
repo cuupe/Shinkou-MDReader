@@ -276,6 +276,8 @@ typedef struct AppState {
     HBRUSH        hbr_menupopup;
     HBRUSH        hbr_find_edit;
     COLORREF      find_edit_bg_col;
+    HBRUSH        hbr_find_static;
+    COLORREF      find_static_bg_col;
     MenuEntry     menu_entries[MENU_ENTRY_MAX];
     int           menu_entry_count;
     MenuEntry     ctx_entries[CTX_ENTRY_MAX];
@@ -1983,6 +1985,11 @@ static void parse_current_buffer(AppState* app, int keep_scroll) {
     if (app->is_demo || !app->file_path[0]) dir[0] = 0;
     else xp_path_dirname(app->file_path, dir, MAX_PATH);
 
+    render_img_cache_clear();
+    if (!keep_scroll) {
+        render_cleanup_resources();
+        math_cache_clear();
+    }
     md_doc_free(app->doc);
     if (app->source_mode) {
         app->doc = md_doc_parse_raw_source(app->raw_utf8, app->raw_len, dir);
@@ -2016,6 +2023,9 @@ static void parse_current_buffer(AppState* app, int keep_scroll) {
     anno_bind_document(&app->anno, app->raw_utf8, app->raw_len,
                        app->is_demo ? L"demo.md" : (app->file_path[0] ? app->file_path : i18n_get(STR_UNTITLED)),
                        0);
+    if (!app->anno.has_bg_img) {
+        render_bg_cache_free(&app->bg_cache);
+    }
     update_title(app);
     relayout_document(app, 1);
     scroll_doc_to(app, old_scroll);
@@ -2388,40 +2398,53 @@ static void diag_export_png_block(AppState* app, uint32_t blk_idx) {
 
 static void img_open_viewer_idx(AppState* app, int32_t img_idx) {
     Theme doc_th;
-    DocImage* im;
+    const DocImage* im;
+    HBITMAP hbmp;
+    int w = 0, h = 0;
     if (!app->doc || img_idx < 0 || (uint32_t)img_idx >= app->doc->image_count) return;
-    md_doc_ensure_image(app->doc, img_idx);
     im = &app->doc->images[img_idx];
-    if (!im->hbmp || im->width <= 0 || im->height <= 0) return;
+    hbmp = md_doc_load_image_full(app->doc, img_idx, &w, &h);
+    if (!hbmp || w <= 0 || h <= 0) {
+        if (hbmp) DeleteObject(hbmp);
+        return;
+    }
     get_doc_theme(app, &doc_th);
-    viewer_open_image(app->hwnd_main, app->hinst, im->hbmp, im->width, im->height,
+    viewer_open_image(app->hwnd_main, app->hinst, hbmp, w, h,
                       app->doc->pool.data + im->src_off, &doc_th, app->dpi);
+    DeleteObject(hbmp);
 }
 
 static void img_copy_idx(AppState* app, int32_t img_idx) {
-    DocImage* im;
+    HBITMAP hbmp;
+    int w = 0, h = 0;
     HDC hdc;
     if (!app->doc || img_idx < 0 || (uint32_t)img_idx >= app->doc->image_count) return;
-    md_doc_ensure_image(app->doc, img_idx);
-    im = &app->doc->images[img_idx];
-    if (!im->hbmp || im->width <= 0 || im->height <= 0) return;
+    hbmp = md_doc_load_image_full(app->doc, img_idx, &w, &h);
+    if (!hbmp || w <= 0 || h <= 0) {
+        if (hbmp) DeleteObject(hbmp);
+        return;
+    }
     hdc = GetDC(app->hwnd_doc);
-    if (xp_img_copy_clipboard(app->hwnd_main, hdc, im->hbmp, im->width, im->height)) {
+    if (xp_img_copy_clipboard(app->hwnd_main, hdc, hbmp, w, h)) {
         MessageBoxW(app->hwnd_main, i18n_get(STR_MSG_DIAG_IMG_COPIED), i18n_get(STR_APP_NAME), MB_ICONINFORMATION | MB_OK);
     }
     if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+    DeleteObject(hbmp);
 }
 
 static void img_save_as_idx(AppState* app, int32_t img_idx) {
     OPENFILENAMEW ofn;
     WCHAR path[MAX_PATH];
-    DocImage* im;
+    HBITMAP hbmp;
+    int w = 0, h = 0;
     HDC hdc;
     int ok = 0;
     if (!app->doc || img_idx < 0 || (uint32_t)img_idx >= app->doc->image_count) return;
-    md_doc_ensure_image(app->doc, img_idx);
-    im = &app->doc->images[img_idx];
-    if (!im->hbmp || im->width <= 0 || im->height <= 0) return;
+    hbmp = md_doc_load_image_full(app->doc, img_idx, &w, &h);
+    if (!hbmp || w <= 0 || h <= 0) {
+        if (hbmp) DeleteObject(hbmp);
+        return;
+    }
 
     memset(&ofn, 0, sizeof(ofn));
     xp_wcscpy_s(path, MAX_PATH, L"image.png");
@@ -2432,15 +2455,19 @@ static void img_save_as_idx(AppState* app, int32_t img_idx) {
     ofn.nMaxFile    = MAX_PATH;
     ofn.lpstrDefExt = L"png";
     ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&ofn)) return;
+    if (!GetSaveFileNameW(&ofn)) {
+        DeleteObject(hbmp);
+        return;
+    }
 
     hdc = GetDC(app->hwnd_doc);
     {
         size_t pl = xp_wcslen(path);
-        if (pl >= 4 && xp_wcsicmp(path + pl - 4, L".bmp") == 0) ok = xp_img_save_bmp(hdc, im->hbmp, im->width, im->height, path);
-        else ok = xp_img_save_png(hdc, im->hbmp, im->width, im->height, path);
+        if (pl >= 4 && xp_wcsicmp(path + pl - 4, L".bmp") == 0) ok = xp_img_save_bmp(hdc, hbmp, w, h, path);
+        else ok = xp_img_save_png(hdc, hbmp, w, h, path);
     }
     if (hdc) ReleaseDC(app->hwnd_doc, hdc);
+    DeleteObject(hbmp);
     MessageBoxW(app->hwnd_main, i18n_get(ok ? STR_MSG_DIAG_EXPORT_OK : STR_MSG_DIAG_EXPORT_FAIL),
                 i18n_get(STR_APP_NAME), (ok ? MB_ICONINFORMATION : MB_ICONERROR) | MB_OK);
 }
@@ -2954,16 +2981,12 @@ static LRESULT CALLBACK find_bar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             const Theme* th = theme_get(app->theme_id);
             SetTextColor(hdc, th->status_fg);
             SetBkColor(hdc, th->status_bg);
-            {
-                static HBRUSH s_br = NULL;
-                static COLORREF s_col = (COLORREF)-1;
-                if (s_col != th->status_bg) {
-                    if (s_br) DeleteObject(s_br);
-                    s_br = CreateSolidBrush(th->status_bg);
-                    s_col = th->status_bg;
-                }
-                return (LRESULT)s_br;
+            if (!app->hbr_find_static || app->find_static_bg_col != th->status_bg) {
+                if (app->hbr_find_static) DeleteObject(app->hbr_find_static);
+                app->hbr_find_static = CreateSolidBrush(th->status_bg);
+                app->find_static_bg_col = th->status_bg;
             }
+            return (LRESULT)app->hbr_find_static;
         }
         case WM_COMMAND: {
             int id = LOWORD(wp);
@@ -4173,9 +4196,9 @@ static LRESULT CALLBACK about_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             SetTextColor(hdc, th->fg_muted);
             {
 #ifdef _WIN64
-                const WCHAR* sub = L"Version 2.5.1  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.5.2  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
 #else
-                const WCHAR* sub = L"Version 2.5.1  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.5.2  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
 #endif
                 ExtTextOutW(hdc, pad + ico_sz + MulDiv(12, app->dpi, 96), MulDiv(36, app->dpi, 96),
                             0, NULL, sub, (UINT)xp_wcslen(sub), NULL);
@@ -5754,10 +5777,12 @@ main_msg_done:
     if (app->hbr_menubar) DeleteObject(app->hbr_menubar);
     if (app->hbr_menupopup) DeleteObject(app->hbr_menupopup);
     if (app->hbr_find_edit) DeleteObject(app->hbr_find_edit);
+    if (app->hbr_find_static) DeleteObject(app->hbr_find_static);
     anno_free(&app->anno);
     xp_free(app->toc_collapsed);
     xp_free(app->matches);
     xp_free(app->raw_utf8);
+    render_img_cache_clear();
     md_doc_free(app->doc);
     layout_free(&app->layout);
     font_cache_free(&app->fc);

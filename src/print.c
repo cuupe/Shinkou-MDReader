@@ -153,6 +153,8 @@ int print_document_dialog(HWND owner, MdDoc* doc, const AnnoDoc* anno,
     if (dpi_y < 72) dpi_y = 300;
     if (page_w < 200 || page_h < 200) {
         DeleteDC(pdc);
+        if (pd.hDevMode) GlobalFree(pd.hDevMode);
+        if (pd.hDevNames) GlobalFree(pd.hDevNames);
         return -1;
     }
 
@@ -164,6 +166,8 @@ int print_document_dialog(HWND owner, MdDoc* doc, const AnnoDoc* anno,
     body_h   = page_h - margin_y * 2 - hdr_h - ftr_h;
     if (body_w < 100 || body_h < 100) {
         DeleteDC(pdc);
+        if (pd.hDevMode) GlobalFree(pd.hDevMode);
+        if (pd.hDevNames) GlobalFree(pd.hDevNames);
         return -1;
     }
 
@@ -173,6 +177,8 @@ int print_document_dialog(HWND owner, MdDoc* doc, const AnnoDoc* anno,
         xp_free(pfc);
         xp_free(pages);
         DeleteDC(pdc);
+        if (pd.hDevMode) GlobalFree(pd.hDevMode);
+        if (pd.hDevNames) GlobalFree(pd.hDevNames);
         return -1;
     }
 
@@ -193,6 +199,8 @@ int print_document_dialog(HWND owner, MdDoc* doc, const AnnoDoc* anno,
         xp_free(pfc);
         xp_free(pages);
         DeleteDC(pdc);
+        if (pd.hDevMode) GlobalFree(pd.hDevMode);
+        if (pd.hDevNames) GlobalFree(pd.hDevNames);
         return -1;
     }
 

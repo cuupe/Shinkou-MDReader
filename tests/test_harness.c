@@ -1674,6 +1674,155 @@ __declspec(dllexport) int __cdecl test_perf_audit_suite(
     return 0;
 }
 
+typedef struct StressBenchOut {
+    int layout_us;
+    int decoded_hbmp_after_layout;
+    int full_scroll_avg_us;
+    int strip_scroll_avg_us;
+    int gdi_before;
+    int gdi_after;
+    int gdi_peak;
+    int total_height;
+} StressBenchOut;
+
+__declspec(dllexport) int __cdecl test_mem_leak_and_scroll_stress(
+    const WCHAR* md_path, int cycles, StressBenchOut* out)
+{
+    size_t len = 0;
+    XpEncoding enc = XP_ENC_UTF8;
+    char* utf8;
+    WCHAR dir[MAX_PATH];
+    int c;
+    HANDLE hproc = GetCurrentProcess();
+
+    if (!md_path || !md_path[0] || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    if (cycles < 1) cycles = 1;
+
+    utf8 = xp_read_file_as_utf8(md_path, &len, &enc);
+    if (!utf8 || len == 0) return -2;
+    xp_path_dirname(md_path, dir, MAX_PATH);
+
+    i18n_init();
+    i18n_set_lang(LANG_ZH_CN);
+    fonts_init_embedded(g_dll_mod);
+    xp_img_init();
+
+    /* Warm up persistent singletons once before baseline GDI measurement */
+    {
+        HDC scr = GetDC(NULL);
+        FontCache* fc = (FontCache*)xp_calloc(1, sizeof(FontCache));
+        MdDoc* doc = md_doc_parse("# Warmup\n\nHello $x^2$", 21, dir);
+        DocLayout lo;
+        RenderSurface ds;
+        RenderViewState vst;
+        font_cache_init(fc, scr, 96, 100);
+        layout_init(&lo);
+        layout_build(&lo, doc, scr, fc, 1267, 0);
+        render_surface_init(&ds);
+        memset(&vst, 0, sizeof(vst));
+        vst.hover_link_idx = -1; vst.hover_copy_blk = -1; vst.copied_blk = -1; vst.cur_match = -1; vst.scroll_w = 13;
+        render_document(render_surface_begin(&ds, scr, 1280, 860), 1280, 860, doc, &lo, theme_get(THEME_LIGHT), fc, &vst);
+        render_surface_free(&ds);
+        layout_free(&lo);
+        render_img_cache_clear();
+        md_doc_free(doc);
+        font_cache_free(fc);
+        xp_free(fc);
+        ReleaseDC(NULL, scr);
+        render_cleanup_resources();
+        math_cache_clear();
+    }
+
+    out->gdi_before = (int)GetGuiResources(hproc, GR_GDIOBJECTS);
+    out->gdi_peak   = out->gdi_before;
+
+    for (c = 0; c < cycles; c++) {
+        HDC scr = GetDC(NULL);
+        FontCache* fc = (FontCache*)xp_calloc(1, sizeof(FontCache));
+        MdDoc* doc;
+        DocLayout lo;
+        RenderSurface ds;
+        HDC ddc;
+        RenderViewState vst;
+        const Theme* th = theme_get(THEME_LIGHT);
+        LARGE_INTEGER t0;
+        uint32_t i;
+        int f, max_s, gcur;
+
+        font_cache_init(fc, scr, 96, 100);
+        doc = md_doc_parse(utf8, len, dir);
+        layout_init(&lo);
+
+        xp_perf_start(&t0);
+        layout_build(&lo, doc, scr, fc, 1267, 0);
+        if (c == 0) out->layout_us = xp_perf_elapsed_us(&t0);
+
+        if (c == 0) {
+            int cnt = 0;
+            for (i = 0; i < doc->image_count; i++) {
+                if (doc->images[i].hbmp) cnt++;
+            }
+            out->decoded_hbmp_after_layout = cnt;
+            out->total_height = lo.total_height;
+        }
+
+        render_surface_init(&ds);
+        ddc = render_surface_begin(&ds, scr, 1280, 860);
+        memset(&vst, 0, sizeof(vst));
+        vst.hover_link_idx = -1; vst.hover_copy_blk = -1; vst.copied_blk = -1; vst.cur_match = -1; vst.scroll_w = 13;
+        max_s = (lo.total_height > 860) ? (lo.total_height - 860) : 1;
+
+        /* Pass A: Scroll through entire doc (warms LRU caches, exercises eviction) */
+        for (f = 0; f < 60; f++) {
+            vst.scroll_y = MulDiv(f, max_s, 60);
+            vst.has_clip = 0;
+            render_document(ddc, 1280, 860, doc, &lo, th, fc, &vst);
+            gcur = (int)GetGuiResources(hproc, GR_GDIOBJECTS);
+            if (gcur > out->gdi_peak) out->gdi_peak = gcur;
+        }
+
+        if (c == 0) {
+            /* Pass B: Measure steady-state full-viewport scroll over cached images/content */
+            xp_perf_start(&t0);
+            for (f = 0; f < 60; f++) {
+                vst.scroll_y = (f * 35) % max_s;
+                vst.has_clip = 0;
+                render_document(ddc, 1280, 860, doc, &lo, th, fc, &vst);
+            }
+            out->full_scroll_avg_us = xp_perf_elapsed_us(&t0) / 60;
+
+            /* Pass C: Measure steady-state 16px smooth-scroll strip repaint (actual app hot path!) */
+            xp_perf_start(&t0);
+            for (f = 0; f < 120; f++) {
+                vst.scroll_y = (f * 16) % max_s;
+                vst.has_clip = 1;
+                vst.clip_rc.left = 0; vst.clip_rc.top = 860 - 18;
+                vst.clip_rc.right = 1267; vst.clip_rc.bottom = 860;
+                render_document(ddc, 1280, 860, doc, &lo, th, fc, &vst);
+            }
+            out->strip_scroll_avg_us = xp_perf_elapsed_us(&t0) / 120;
+        }
+
+        render_surface_free(&ds);
+        layout_free(&lo);
+        render_img_cache_clear();
+        md_doc_free(doc);
+        font_cache_free(fc);
+        xp_free(fc);
+        ReleaseDC(NULL, scr);
+        render_cleanup_resources();
+        math_cache_clear();
+    }
+
+    out->gdi_after = (int)GetGuiResources(hproc, GR_GDIOBJECTS);
+
+    xp_free(utf8);
+    xp_img_shutdown();
+    i18n_free();
+    return 0;
+}
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, void* res) {
     (void)res;
     if (reason == DLL_PROCESS_ATTACH) g_dll_mod = h;

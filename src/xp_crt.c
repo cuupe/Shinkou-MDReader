@@ -1061,9 +1061,10 @@ void xp_init_dpi_awareness(void) {
         if (hShcore) {
             PFN_SetProcessDpiAwareness pfnSh =
                 (PFN_SetProcessDpiAwareness)GetProcAddress(hShcore, "SetProcessDpiAwareness");
-            if (pfnSh) {
-                if (SUCCEEDED(pfnSh(2))) return; /* PROCESS_PER_MONITOR_DPI_AWARE */
-            }
+            int ok = 0;
+            if (pfnSh && SUCCEEDED(pfnSh(2))) ok = 1; /* PROCESS_PER_MONITOR_DPI_AWARE */
+            FreeLibrary(hShcore);
+            if (ok) return;
         }
     }
     if (hUser32) {
@@ -1108,22 +1109,24 @@ void xp_set_dark_titlebar(HWND hwnd, BOOL dark) {
 typedef HRESULT (WINAPI *PFN_DwmFlush)(void);
 typedef HRESULT (WINAPI *PFN_DwmIsCompositionEnabled)(BOOL*);
 
+static HMODULE                   g_hDwmFlush = NULL;
+static int                       g_dwm_inited = 0;
+static PFN_DwmFlush              g_pfn_dwm_flush = NULL;
+static PFN_DwmIsCompositionEnabled g_pfn_dwm_enabled = NULL;
+
 int xp_dwm_flush(void) {
-    static int g_dwm_inited = 0;
-    static PFN_DwmFlush g_pfn_flush = NULL;
-    static PFN_DwmIsCompositionEnabled g_pfn_enabled = NULL;
     if (!g_dwm_inited) {
-        HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+        g_hDwmFlush = LoadLibraryW(L"dwmapi.dll");
         g_dwm_inited = 1;
-        if (hDwm) {
-            g_pfn_flush   = (PFN_DwmFlush)GetProcAddress(hDwm, "DwmFlush");
-            g_pfn_enabled = (PFN_DwmIsCompositionEnabled)GetProcAddress(hDwm, "DwmIsCompositionEnabled");
+        if (g_hDwmFlush) {
+            g_pfn_dwm_flush   = (PFN_DwmFlush)GetProcAddress(g_hDwmFlush, "DwmFlush");
+            g_pfn_dwm_enabled = (PFN_DwmIsCompositionEnabled)GetProcAddress(g_hDwmFlush, "DwmIsCompositionEnabled");
         }
     }
-    if (g_pfn_flush) {
+    if (g_pfn_dwm_flush) {
         BOOL enabled = TRUE;
-        if (g_pfn_enabled && FAILED(g_pfn_enabled(&enabled))) enabled = FALSE;
-        if (enabled && SUCCEEDED(g_pfn_flush())) return 1;
+        if (g_pfn_dwm_enabled && FAILED(g_pfn_dwm_enabled(&enabled))) enabled = FALSE;
+        if (enabled && SUCCEEDED(g_pfn_dwm_flush())) return 1;
     }
     return 0;
 }
@@ -1337,6 +1340,116 @@ void xp_img_shutdown(void) {
         g_hMsimg32 = NULL;
         g_pfnAlphaBlend = NULL;
     }
+    if (g_hDwmFlush) {
+        FreeLibrary(g_hDwmFlush);
+        g_hDwmFlush = NULL;
+        g_pfn_dwm_flush = NULL;
+        g_pfn_dwm_enabled = NULL;
+        g_dwm_inited = 0;
+    }
+}
+
+/* Fast header-only image dimension probe (zero pixel decode, zero HBITMAP!) */
+int xp_img_probe_size(const WCHAR* path, int* out_w, int* out_h) {
+    HANDLE hf;
+    unsigned char hdr[64];
+    DWORD got = 0;
+    size_t plen;
+    int w = 0, h = 0;
+
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (!path || !path[0]) return 0;
+
+    plen = xp_wcslen(path);
+    if (plen >= 4 && xp_wcsicmp(path + plen - 4, L".svg") == 0) {
+        return svg_probe_file_size(path, out_w, out_h);
+    }
+
+    hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                     NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        if (ReadFile(hf, hdr, sizeof(hdr), &got, NULL) && got >= 10) {
+            /* PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width@16, height@20 (big-endian) */
+            if (got >= 24 && hdr[0] == 0x89 && hdr[1] == 0x50 && hdr[2] == 0x4E && hdr[3] == 0x47 &&
+                hdr[4] == 0x0D && hdr[5] == 0x0A && hdr[6] == 0x1A && hdr[7] == 0x0A) {
+                w = ((int)hdr[16] << 24) | ((int)hdr[17] << 16) | ((int)hdr[18] << 8) | (int)hdr[19];
+                h = ((int)hdr[20] << 24) | ((int)hdr[21] << 16) | ((int)hdr[22] << 8) | (int)hdr[23];
+            }
+            /* GIF: GIF87a / GIF89a, width@6, height@8 (little-endian) */
+            else if (got >= 10 && hdr[0] == 'G' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == '8') {
+                w = (int)hdr[6] | ((int)hdr[7] << 8);
+                h = (int)hdr[8] | ((int)hdr[9] << 8);
+            }
+            /* BMP: 'B','M', BITMAPINFOHEADER width@18, height@22 (LE) */
+            else if (got >= 26 && hdr[0] == 'B' && hdr[1] == 'M') {
+                int dib_sz = (int)hdr[14] | ((int)hdr[15] << 8) | ((int)hdr[16] << 16) | ((int)hdr[17] << 24);
+                if (dib_sz >= 40) {
+                    w = (int)hdr[18] | ((int)hdr[19] << 8) | ((int)hdr[20] << 16) | ((int)hdr[21] << 24);
+                    h = (int)hdr[22] | ((int)hdr[23] << 8) | ((int)hdr[24] << 16) | ((int)hdr[25] << 24);
+                    if (h < 0) h = -h;
+                } else if (dib_sz == 12 && got >= 22) {
+                    w = (int)hdr[18] | ((int)hdr[19] << 8);
+                    h = (int)hdr[20] | ((int)hdr[21] << 8);
+                }
+            }
+            /* JPEG: FF D8 -> scan markers cleanly using file seeks */
+            else if (hdr[0] == 0xFF && hdr[1] == 0xD8) {
+                DWORD fpos = 2;
+                int guard = 0;
+                while (guard++ < 128) {
+                    unsigned char mk[9];
+                    DWORD rg = 0;
+                    int seg_len;
+                    unsigned char m;
+                    if (SetFilePointer(hf, (LONG)fpos, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) break;
+                    if (!ReadFile(hf, mk, 4, &rg, NULL) || rg < 4) break;
+                    /* Skip fill 0xFF bytes */
+                    if (mk[0] != 0xFF) break;
+                    if (mk[1] == 0xFF) { fpos++; continue; }
+                    m = mk[1];
+                    if (m == 0xD9 || m == 0xDA) break; /* EOI or SOS */
+                    if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) { fpos += 2; continue; }
+                    seg_len = ((int)mk[2] << 8) | (int)mk[3];
+                    if (seg_len < 2) break;
+                    /* SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15 */
+                    if ((m >= 0xC0 && m <= 0xC3) || (m >= 0xC5 && m <= 0xC7) ||
+                        (m >= 0xC9 && m <= 0xCB) || (m >= 0xCD && m <= 0xCF)) {
+                        if (ReadFile(hf, mk + 4, 5, &rg, NULL) && rg == 5) {
+                            h = ((int)mk[5] << 8) | (int)mk[6];
+                            w = ((int)mk[7] << 8) | (int)mk[8];
+                        }
+                        break;
+                    }
+                    fpos += (DWORD)(2 + seg_len);
+                }
+            }
+        }
+        CloseHandle(hf);
+    }
+
+    if (w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+        if (out_w) *out_w = w;
+        if (out_h) *out_h = h;
+        return 1;
+    }
+
+    /* Fallback: GDI+ metadata-only probe (still no GdipCreateHBITMAPFromBitmap!) */
+    if (g_hGdip && g_pfnGdipFromFile && g_pfnGdipWidth && g_pfnGdipHeight && g_pfnGdipDispose) {
+        void* gpBmp = NULL;
+        if (g_pfnGdipFromFile(path, &gpBmp) == 0 && gpBmp) {
+            UINT gw = 0, gh = 0;
+            g_pfnGdipWidth(gpBmp, &gw);
+            g_pfnGdipHeight(gpBmp, &gh);
+            g_pfnGdipDispose(gpBmp);
+            if (gw > 0 && gh > 0 && gw <= 8192 && gh <= 8192) {
+                if (out_w) *out_w = (int)gw;
+                if (out_h) *out_h = (int)gh;
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 HBITMAP xp_img_load_file(const WCHAR* path, int* out_w, int* out_h) {

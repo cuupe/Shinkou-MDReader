@@ -87,6 +87,7 @@ void render_surface_present(RenderSurface* rs, HDC target_dc, int dst_x, int dst
 void render_bg_cache_init(RenderBgCache* bc);
 void render_bg_cache_free(RenderBgCache* bc);
 void render_bg_cache_adopt_raw(RenderBgCache* bc, const WCHAR* path, HBITMAP hbmp, int w, int h);
+void render_img_cache_clear(void);
 void render_cleanup_resources(void);
 
 /* Compute and draw floating Eyedropper color preview badge */

@@ -1526,28 +1526,77 @@ void md_doc_free(MdDoc* doc) {
     xp_free(doc);
 }
 
-void md_doc_ensure_image(MdDoc* doc, int32_t img_idx) {
-    DocImage* im;
+int md_doc_resolve_image_path(const MdDoc* doc, int32_t img_idx, WCHAR* out, size_t cap) {
+    const DocImage* im;
     const WCHAR* src;
-    WCHAR full[1024];
-
-    if (!doc || img_idx < 0 || (uint32_t)img_idx >= doc->image_count) return;
+    if (!doc || !out || cap == 0 || img_idx < 0 || (uint32_t)img_idx >= doc->image_count) return 0;
+    out[0] = 0;
     im = &doc->images[img_idx];
-    if (im->attempted) return;
-    im->attempted = 1;
-
     src = doc->pool.data + im->src_off;
-    if (!src || im->src_len == 0) return;
+    if (!src || im->src_len == 0) return 0;
 
     /* Skip remote http/https/data URLs so we never block UI on network */
     if (xp_wcsnicmp(src, L"http://", 7) == 0 ||
         xp_wcsnicmp(src, L"https://", 8) == 0 ||
         xp_wcsnicmp(src, L"data:", 5) == 0) {
-        return;
+        return 0;
     }
 
-    xp_path_resolve_relative(doc->base_dir, src, full, 1024);
+    xp_path_resolve_relative(doc->base_dir, src, out, cap);
+    return out[0] ? 1 : 0;
+}
+
+void md_doc_probe_image(MdDoc* doc, int32_t img_idx) {
+    DocImage* im;
+    WCHAR full[512];
+    int w = 0, h = 0;
+
+    if (!doc || img_idx < 0 || (uint32_t)img_idx >= doc->image_count) return;
+    im = &doc->images[img_idx];
+    if (im->probed) return;
+    im->probed = 1;
+
+    if (im->hbmp && im->width > 0 && im->height > 0) {
+        im->load_failed = 0;
+        return;
+    }
+    if (!md_doc_resolve_image_path(doc, img_idx, full, 512)) {
+        im->load_failed = 1;
+        return;
+    }
+    if (xp_img_probe_size(full, &w, &h) && w > 0 && h > 0) {
+        im->width = w;
+        im->height = h;
+        im->load_failed = 0;
+    } else {
+        im->load_failed = 1;
+    }
+}
+
+void md_doc_ensure_image(MdDoc* doc, int32_t img_idx) {
+    DocImage* im;
+    WCHAR full[512];
+
+    if (!doc || img_idx < 0 || (uint32_t)img_idx >= doc->image_count) return;
+    im = &doc->images[img_idx];
+    if (im->attempted) return;
+    im->attempted = 1;
+    im->probed = 1;
+
+    if (!md_doc_resolve_image_path(doc, img_idx, full, 512)) {
+        im->load_failed = 1;
+        return;
+    }
     im->hbmp = xp_img_load_file(full, &im->width, &im->height);
+    im->load_failed = (im->hbmp == NULL) ? 1 : 0;
+}
+
+HBITMAP md_doc_load_image_full(const MdDoc* doc, int32_t img_idx, int* out_w, int* out_h) {
+    WCHAR full[512];
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (!md_doc_resolve_image_path(doc, img_idx, full, 512)) return NULL;
+    return xp_img_load_file(full, out_w, out_h);
 }
 
 int md_doc_find_anchor(const MdDoc* doc, const WCHAR* anchor, size_t len) {

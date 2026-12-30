@@ -6,8 +6,8 @@
 102 RCDATA "fonts\\XPMath-Italic.ttf"
 
 1 VERSIONINFO
-FILEVERSION     2,5,1,0
-PRODUCTVERSION  2,5,1,0
+FILEVERSION     2,5,2,0
+PRODUCTVERSION  2,5,2,0
 FILEOS          VOS__WINDOWS32
 FILETYPE        VFT_APP
 BEGIN
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Shinkou Project"
             VALUE "FileDescription",  "Shinkou MDReader - Fast Native Markdown Reader & Editor"
-            VALUE "FileVersion",      "2.5.1.0"
+            VALUE "FileVersion",      "2.5.2.0"
             VALUE "InternalName",     "ShinkouMDReader"
             VALUE "LegalCopyright",   "Shinkou MDReader (MIT) / MD4C (MIT) / STIX Fonts (SIL OFL 1.1)"
             VALUE "OriginalFilename", "ShinkouMDReader.exe"
             VALUE "ProductName",      "Shinkou MDReader"
-            VALUE "ProductVersion",   "2.5.1"
+            VALUE "ProductVersion",   "2.5.2"
         END
     END
     BLOCK "VarFileInfo"

@@ -87,6 +87,8 @@ typedef struct DocImage {
     int      req_w;   /* optional HTML <img width="..."> */
     int      req_h;   /* optional HTML <img height="..."> */
     uint8_t  attempted;
+    uint8_t  probed;
+    uint8_t  load_failed;
 } DocImage;
 
 typedef struct DocCodeLine {
@@ -211,8 +213,11 @@ MdDoc* md_doc_parse_raw_source(const char* utf8, size_t len, const WCHAR* base_d
 /* Free MdDoc and all GDI image bitmaps */
 void   md_doc_free(MdDoc* doc);
 
-/* Lazy image loading for an image index */
-void   md_doc_ensure_image(MdDoc* doc, int32_t img_idx);
+/* Lazy image loading / header-only dimension probing / on-demand full decode */
+int     md_doc_resolve_image_path(const MdDoc* doc, int32_t img_idx, WCHAR* out, size_t cap);
+void    md_doc_probe_image(MdDoc* doc, int32_t img_idx);
+void    md_doc_ensure_image(MdDoc* doc, int32_t img_idx);
+HBITMAP md_doc_load_image_full(const MdDoc* doc, int32_t img_idx, int* out_w, int* out_h);
 
 /* Find block index matching an internal #anchor (returns -1 if not found) */
 int    md_doc_find_anchor(const MdDoc* doc, const WCHAR* anchor, size_t len);

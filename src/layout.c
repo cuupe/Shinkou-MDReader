@@ -30,6 +30,23 @@ void layout_free(DocLayout* lo) {
 }
 
 static void layout_clear(DocLayout* lo) {
+    /* Reclaim oversized buffers when switching from a huge doc to a small one */
+    if (lo->block_cap > 4096 && lo->block_count * 4 < lo->block_cap) {
+        xp_free(lo->blocks); lo->blocks = NULL; lo->block_cap = 0;
+    }
+    if (lo->line_cap > 8192 && lo->line_count * 4 < lo->line_cap) {
+        xp_free(lo->lines); lo->lines = NULL; lo->line_cap = 0;
+    }
+    if (lo->seg_cap > 16384 && lo->seg_count * 4 < lo->seg_cap) {
+        xp_free(lo->segs); lo->segs = NULL; lo->seg_cap = 0;
+    }
+    if (lo->cell_cap > 4096 && lo->cell_count * 4 < lo->cell_cap) {
+        xp_free(lo->cells); lo->cells = NULL; lo->cell_cap = 0;
+    }
+    if (lo->flat_text.cap > 262144 && lo->flat_text.len * 4 < lo->flat_text.cap) {
+        xp_wbuf_free(&lo->flat_text);
+        xp_wbuf_init(&lo->flat_text);
+    }
     lo->block_count = 0;
     lo->line_count  = 0;
     lo->seg_count   = 0;
@@ -254,9 +271,9 @@ static void wrap_runs(WrapCtx* wc, uint32_t run_start, uint32_t run_count) {
         if ((r->style & RUN_IMAGE) && r->img_idx >= 0) {
             DocImage* im;
             int iw, ih;
-            md_doc_ensure_image(doc, r->img_idx);
+            md_doc_probe_image(doc, r->img_idx);
             im = &doc->images[r->img_idx];
-            if (im->hbmp && im->width > 0 && im->height > 0) {
+            if (!im->load_failed && im->width > 0 && im->height > 0) {
                 int log_w = im->width;
                 int log_h = im->height;
                 if (im->req_w > 0 && im->req_h > 0) {
@@ -1049,12 +1066,37 @@ static uint32_t hit_char_offset(HDC hdc, const WCHAR* text, uint32_t len, int dx
     return (uint32_t)fit;
 }
 
+static uint32_t find_first_line_at_y(const DocLayout* lo, uint32_t line_start, uint32_t line_count, int doc_y) {
+    uint32_t lo_i = 0, hi_i = line_count;
+    if (line_count <= 16) return 0;
+    while (lo_i < hi_i) {
+        uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+        const LayoutLine* ln = &lo->lines[line_start + mid];
+        if (ln->y + ln->height < doc_y) lo_i = mid + 1;
+        else hi_i = mid;
+    }
+    return lo_i;
+}
+
+static uint32_t find_first_cell_at_y(const DocLayout* lo, uint32_t cell_start, uint32_t cell_count, int doc_y) {
+    uint32_t lo_i = 0, hi_i = cell_count;
+    if (cell_count <= 16) return 0;
+    while (lo_i < hi_i) {
+        uint32_t mid = lo_i + (hi_i - lo_i) / 2;
+        const LayoutCellBox* cb = &lo->cells[cell_start + mid];
+        if (cb->y + cb->h < doc_y) lo_i = mid + 1;
+        else hi_i = mid;
+    }
+    return lo_i;
+}
+
 static int hit_test_lines(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* fc,
                           uint32_t line_start, uint32_t line_count, int heading_level,
                           int doc_x, int doc_y, HitResult* out) {
-    uint32_t i;
-    for (i = 0; i < line_count; i++) {
+    uint32_t i = find_first_line_at_y(lo, line_start, line_count, doc_y);
+    for (; i < line_count; i++) {
         const LayoutLine* ln = &lo->lines[line_start + i];
+        if (ln->y > doc_y) break;
         if (doc_y >= ln->y && doc_y <= ln->y + ln->height) {
             uint32_t si;
             if (ln->seg_count == 0) {
@@ -1156,9 +1198,10 @@ void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* 
                 const CachedFont* cf = font_cache_get(fc, hdc, 1, 13, 0, 0, 0, 0);
                 HGDIOBJ old = SelectObject(hdc, cf->hfont);
                 int code_x = lb->x_left + lb->code_gutter_w + font_scale_px(fc, 10);
-                uint32_t i;
-                for (i = 0; i < lb->line_count; i++) {
+                uint32_t i = find_first_line_at_y(lo, lb->line_start, lb->line_count, doc_y);
+                for (; i < lb->line_count; i++) {
                     const LayoutLine* ln = &lo->lines[lb->line_start + i];
+                    if (ln->y > doc_y) break;
                     if (doc_y >= ln->y && doc_y <= ln->y + ln->height && ln->code_line_idx >= 0) {
                         const DocCodeLine* cl = &doc->code_lines[ln->code_line_idx];
                         uint32_t off = hit_char_offset(hdc, doc->pool.data + cl->text_off, cl->text_len, doc_x - code_x);
@@ -1171,9 +1214,10 @@ void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* 
                 SelectObject(hdc, old);
             }
         } else if (db->type == BLK_TABLE) {
-            uint32_t ci;
-            for (ci = 0; ci < lb->cell_count; ci++) {
+            uint32_t ci = find_first_cell_at_y(lo, lb->cell_start, lb->cell_count, doc_y);
+            for (; ci < lb->cell_count; ci++) {
                 const LayoutCellBox* cb = &lo->cells[lb->cell_start + ci];
+                if (cb->y > doc_y) break;
                 if (doc_x >= cb->x && doc_x <= cb->x + cb->w &&
                     doc_y >= cb->y && doc_y <= cb->y + cb->h) {
                     if (hit_test_lines(lo, doc, hdc, fc, cb->line_start, cb->line_count, 0, doc_x, doc_y, out)) {
@@ -1213,9 +1257,10 @@ void layout_hit_test(const DocLayout* lo, const MdDoc* doc, HDC hdc, FontCache* 
 
 static int hover_test_lines(const DocLayout* lo, uint32_t line_start, uint32_t line_count,
                             int doc_x, int doc_y, int32_t* out_link_idx) {
-    uint32_t i;
-    for (i = 0; i < line_count; i++) {
+    uint32_t i = find_first_line_at_y(lo, line_start, line_count, doc_y);
+    for (; i < line_count; i++) {
         const LayoutLine* ln = &lo->lines[line_start + i];
+        if (ln->y > doc_y) break;
         if (doc_y >= ln->y && doc_y <= ln->y + ln->height) {
             uint32_t si;
             for (si = 0; si < ln->seg_count; si++) {
@@ -1269,9 +1314,10 @@ void layout_hover_test_ex(const DocLayout* lo, const MdDoc* doc,
                 if (out_diag_btn) *out_diag_btn = DIAG_BTN_SVG;
             }
         } else if (db->type == BLK_TABLE) {
-            uint32_t ci;
-            for (ci = 0; ci < lb->cell_count; ci++) {
+            uint32_t ci = find_first_cell_at_y(lo, lb->cell_start, lb->cell_count, doc_y);
+            for (; ci < lb->cell_count; ci++) {
                 const LayoutCellBox* cb = &lo->cells[lb->cell_start + ci];
+                if (cb->y > doc_y) break;
                 if (doc_x >= cb->x && doc_x <= cb->x + cb->w &&
                     doc_y >= cb->y && doc_y <= cb->y + cb->h) {
                     int32_t lk = -1;

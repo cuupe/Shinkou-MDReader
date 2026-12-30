@@ -125,6 +125,7 @@ BOOL   xp_alpha_blit_premul(HDC dst, int dx, int dy, int w, int h, HDC src, int 
 void   xp_img_init(void);
 void   xp_img_shutdown(void);
 HMODULE xp_img_gdip_module(void);
+int    xp_img_probe_size(const WCHAR* path, int* out_w, int* out_h);
 HBITMAP xp_img_load_file(const WCHAR* path, int* out_w, int* out_h);
 int    xp_img_save_bmp(HDC hdc, HBITMAP hbmp, int w, int h, const WCHAR* path);
 int    xp_img_save_png(HDC hdc, HBITMAP hbmp, int w, int h, const WCHAR* path);

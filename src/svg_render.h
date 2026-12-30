@@ -13,6 +13,9 @@ extern "C" {
  * inline style="", fill, stroke, stroke-width, stroke-dasharray, rx/ry. */
 HBITMAP svg_load_file_to_bitmap(const WCHAR* path, int* out_w, int* out_h);
 
+/* Fast header-only dimension probe for <svg width height viewBox> (zero HBITMAP!) */
+int     svg_probe_file_size(const WCHAR* path, int* out_w, int* out_h);
+
 /* Parse in-memory UTF-8 SVG buffer into HBITMAP (useful for unit tests & previews) */
 HBITMAP svg_render_utf8_to_bitmap(const char* svg_utf8, size_t len, int* out_w, int* out_h);
 

@@ -735,3 +735,116 @@ HBITMAP svg_load_file_to_bitmap(const WCHAR* path, int* out_w, int* out_h) {
     xp_free(utf8);
     return bmp;
 }
+
+int svg_probe_file_size(const WCHAR* path, int* out_w, int* out_h) {
+    HANDLE hf;
+    char buf[2048];
+    DWORD got = 0;
+    size_t pos = 0, len;
+    int doc_w = 320, doc_h = 200;
+    int found_svg = 0;
+
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+    if (!path || !path[0]) return 0;
+
+    hf = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                     NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+    ReadFile(hf, buf, sizeof(buf) - 1, &got, NULL);
+    CloseHandle(hf);
+    if (got == 0) return 0;
+    buf[got] = 0;
+    len = (size_t)got;
+
+    while (pos < len) {
+        size_t tag_s, tag_e;
+        SvgAttr attrs[24];
+        int ac = 0;
+        while (pos < len && buf[pos] != '<') pos++;
+        if (pos >= len) break;
+        pos++;
+        if (pos >= len) break;
+        if (buf[pos] == '!' || buf[pos] == '?') {
+            if (pos + 2 < len && buf[pos] == '!' && buf[pos + 1] == '-' && buf[pos + 2] == '-') {
+                pos += 3;
+                while (pos + 2 < len && !(buf[pos] == '-' && buf[pos + 1] == '-' && buf[pos + 2] == '>')) pos++;
+                if (pos + 2 < len) pos += 3;
+            } else {
+                while (pos < len && buf[pos] != '>') pos++;
+                if (pos < len) pos++;
+            }
+            continue;
+        }
+        if (buf[pos] == '/') {
+            while (pos < len && buf[pos] != '>') pos++;
+            if (pos < len) pos++;
+            continue;
+        }
+        tag_s = pos;
+        while (pos < len && buf[pos] != ' ' && buf[pos] != '\t' &&
+               buf[pos] != '\r' && buf[pos] != '\n' && buf[pos] != '>' && buf[pos] != '/') pos++;
+        tag_e = pos;
+        while (pos < len && buf[pos] != '>') {
+            while (pos < len && (buf[pos] == ' ' || buf[pos] == '\t' ||
+                   buf[pos] == '\r' || buf[pos] == '\n')) pos++;
+            if (pos >= len || buf[pos] == '>') break;
+            if (buf[pos] == '/') { pos++; continue; }
+            {
+                size_t ks = pos, ke, vs, ve;
+                char qch;
+                while (pos < len && buf[pos] != '=' && buf[pos] != '>' && buf[pos] != ' ') pos++;
+                ke = pos;
+                while (pos < len && (buf[pos] == ' ' || buf[pos] == '=')) pos++;
+                if (pos < len && (buf[pos] == '"' || buf[pos] == '\'')) {
+                    qch = buf[pos++];
+                    vs = pos;
+                    while (pos < len && buf[pos] != qch) pos++;
+                    ve = pos;
+                    if (pos < len) pos++;
+                    if (ac < 24) {
+                        attrs[ac].k = buf + ks; attrs[ac].kl = ke - ks;
+                        attrs[ac].v = buf + vs; attrs[ac].vl = ve - vs;
+                        ac++;
+                    }
+                } else {
+                    while (pos < len && buf[pos] != ' ' && buf[pos] != '>') pos++;
+                }
+            }
+        }
+        if (pos < len && buf[pos] == '>') pos++;
+        if (tag_e - tag_s == 3 && xp_strnicmp(buf + tag_s, "svg", 3) == 0) {
+            const SvgAttr* vb = find_attr(attrs, ac, "viewBox");
+            int w100 = attr_fixed100(attrs, ac, "width", 0);
+            int h100 = attr_fixed100(attrs, ac, "height", 0);
+            int vb_x = 0, vb_y = 0, vb_w = 0, vb_h = 0, has_vb = 0;
+            if (vb) {
+                size_t vp = 0;
+                if (next_fixed100(vb->v, vb->vl, &vp, &vb_x) &&
+                    next_fixed100(vb->v, vb->vl, &vp, &vb_y) &&
+                    next_fixed100(vb->v, vb->vl, &vp, &vb_w) &&
+                    next_fixed100(vb->v, vb->vl, &vp, &vb_h) &&
+                    vb_w > 0 && vb_h > 0) {
+                    has_vb = 1;
+                }
+            }
+            if (w100 > 0 && h100 > 0) {
+                doc_w = w100 / 100;
+                doc_h = h100 / 100;
+            } else if (has_vb) {
+                doc_w = vb_w / 100;
+                doc_h = vb_h / 100;
+            }
+            if (doc_w < 16) doc_w = 16;
+            if (doc_h < 16) doc_h = 16;
+            if (doc_w > 1600) { doc_h = MulDiv(doc_h, 1600, doc_w); doc_w = 1600; }
+            if (doc_h > 1600) { doc_w = MulDiv(doc_w, 1600, doc_h); doc_h = 1600; }
+            found_svg = 1;
+            break;
+        }
+    }
+    if (!found_svg) return 0;
+    if (out_w) *out_w = doc_w;
+    if (out_h) *out_h = doc_h;
+    return 1;
+}

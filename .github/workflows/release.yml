@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.5.1)'
+        description: 'Release tag (e.g. v2.5.2)'
         required: true
-        default: 'v2.5.1'
+        default: 'v2.5.2'
 
 permissions:
   contents: write
@@ -85,6 +85,20 @@ jobs:
           | :--- | :--- | :--- |
           | `ShinkouMDReader.exe` / `ShinkouMDReader-__TAG__-win32-xp.zip` | **Windows XP (5.01) ~ Windows 11（32/64 位通吃）** | 推荐全平台便携版，纯 `IA-32`（无 SSE2 要求），Zero-CRT（~638 KB） |
           | `ShinkouMDReader_x64.exe` / `ShinkouMDReader-__TAG__-win64.zip` | **Windows XP x64 (5.02) ~ Windows 11 x64** | 64 位原生版，适合现代 64 位系统与超大文档（~763 KB） |
+
+          ## v2.5.2 更新内容
+
+          ### 1. 彻底治理高内存占用与内存/句柄泄漏
+          - **布局期零解码、纯文件头尺寸探测**：新增 `xp_img_probe_size()` 与 `svg_probe_file_size()`，直接解析 PNG / JPEG / BMP / GIF / SVG 文件头获取宽高（含 GDI+ 纯元数据回退，不创建 `HBITMAP`），彻底消除打开多图文档时一次性解码全部原图导致的数百 MB ~ GB 级内存暴涨。
+          - **有界 LRU 缩放图片 DDB 缓存（≤ 48 槽 / 24 MB 上限）**：仅在图片进入视口时按需解码并缩放到实际显示尺寸存入原生屏幕兼容 DDB，随后立刻释放全分辨率原图；超预算自动 LRU 淘汰；查看大图/复制/另存为按需解码并用后即释放。
+          - **全链路缓存预算与切换文档自动回收**：背景图原图 `raw_bmp` 上限 1600 px；图表位图缓存增加 24 MB 总像素预算；布局缓冲区在从超大文档切换到小文档时自动收缩；切换文档时统一释放图片/图表/画笔/公式及无背景图文档的旧壁纸缓存。
+          - **零泄漏修复**：修复查找栏静态画刷 `HBRUSH` 泄漏、`shcore.dll`/`dwmapi.dll` 模块句柄泄漏、打印异常分支 `hDevMode`/`hDevNames` `HGLOBAL` 泄漏，以及打印/PDF 路径防污染屏幕 DDB 缓存的直通绘制。
+
+          ### 2. 上下滚动与大文档交互 CPU 深度优化
+          - **消除每帧 `HALFTONE StretchBlt` + 临时 DC 分配**：滚经图片与图表时直接命中原生 DDB 缓存，执行 1:1 脏条带裁剪 `BitBlt`（60 图 + 2000 行代码 + 300 行表格 + 50 公式 + 8 Mermaid 压测中，平滑滚动条带重绘仅 **`0.02–0.05 ms/帧`**）。
+          - **全面 `O(log N)` 二分查找**：为大段落、大代码块、大图表源码、大表格渲染及鼠标悬停/点击/选区命中检测全面引入 `O(log N)` 二分定位；滚动条局部重绘跳过冗余背景填充。
+
+          ---
 
           ## v2.5.1 更新内容
 
