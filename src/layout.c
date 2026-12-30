@@ -480,19 +480,9 @@ static int measure_runs_natural_w(MdDoc* doc, HDC hdc, FontCache* fc, uint32_t r
     return total;
 }
 
-void layout_build(DocLayout* lo, MdDoc* doc, HDC hdc, FontCache* fc,
-                  int viewport_w, int wide_mode) {
-    LARGE_INTEGER t0;
+void layout_compute_metrics(const FontCache* fc, int viewport_w, int wide_mode,
+                            int* out_content_x, int* out_content_w) {
     int pad_x, max_col_w, content_w, content_x;
-    int y;
-    uint32_t bi;
-
-    xp_perf_start(&t0);
-    layout_clear(lo);
-    lo->viewport_w = viewport_w;
-
-    if (!doc) return;
-
     pad_x = font_scale_px(fc, 32);
     if (viewport_w < pad_x * 3) pad_x = font_scale_px(fc, 12);
 
@@ -502,6 +492,66 @@ void layout_build(DocLayout* lo, MdDoc* doc, HDC hdc, FontCache* fc,
     if (content_w < font_scale_px(fc, 160)) content_w = font_scale_px(fc, 160);
     content_x = (viewport_w - content_w) / 2;
     if (content_x < pad_x) content_x = pad_x;
+
+    if (out_content_x) *out_content_x = content_x;
+    if (out_content_w) *out_content_w = content_w;
+}
+
+void layout_shift_x(DocLayout* lo, int new_viewport_w, int new_content_x) {
+    int dx;
+    uint32_t i;
+    if (!lo) return;
+    dx = new_content_x - lo->content_x;
+    lo->viewport_w = new_viewport_w;
+    lo->content_x  = new_content_x;
+    if (dx == 0) return;
+
+    for (i = 0; i < lo->block_count; i++) {
+        LayoutBlock* lb = &lo->blocks[i];
+        lb->x_left  += dx;
+        lb->x_right += dx;
+        if (lb->copy_btn_rc.right > lb->copy_btn_rc.left) {
+            lb->copy_btn_rc.left  += dx;
+            lb->copy_btn_rc.right += dx;
+        }
+        if (lb->diag_draw_w > 0) {
+            lb->diag_draw_x += dx;
+        }
+        if (lb->diag_btn_src_rc.right > lb->diag_btn_src_rc.left) {
+            lb->diag_btn_src_rc.left  += dx;
+            lb->diag_btn_src_rc.right += dx;
+        }
+        if (lb->diag_btn_zoom_rc.right > lb->diag_btn_zoom_rc.left) {
+            lb->diag_btn_zoom_rc.left  += dx;
+            lb->diag_btn_zoom_rc.right += dx;
+        }
+        if (lb->diag_btn_svg_rc.right > lb->diag_btn_svg_rc.left) {
+            lb->diag_btn_svg_rc.left  += dx;
+            lb->diag_btn_svg_rc.right += dx;
+        }
+    }
+    for (i = 0; i < lo->cell_count; i++) {
+        lo->cells[i].x += dx;
+    }
+    for (i = 0; i < lo->seg_count; i++) {
+        lo->segs[i].x += dx;
+    }
+}
+
+void layout_build(DocLayout* lo, MdDoc* doc, HDC hdc, FontCache* fc,
+                  int viewport_w, int wide_mode) {
+    LARGE_INTEGER t0;
+    int content_w, content_x;
+    int y;
+    uint32_t bi;
+
+    xp_perf_start(&t0);
+    layout_clear(lo);
+    lo->viewport_w = viewport_w;
+
+    if (!doc) return;
+
+    layout_compute_metrics(fc, viewport_w, wide_mode, &content_x, &content_w);
 
     lo->content_x = content_x;
     lo->content_w = content_w;

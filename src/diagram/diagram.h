@@ -181,9 +181,14 @@ void        diagram_render_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dt
                                FontCache* fc, int x, int y, int dst_w, int dst_h,
                                int use_gdi_only);
 
-/* Fast 8-slot cached bitmap blit for smooth 400+ FPS scrolling over complex diagrams */
+/* Fast 16-slot cached bitmap blit for smooth 400+ FPS scrolling over complex diagrams */
 void        diagram_render_cached_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dth,
                                       FontCache* fc, int x, int y, int dst_w, int dst_h);
+/* Extended cached blit: when fast_scale != 0 (interactive resize/zoom), scales an existing
+ * cached bitmap for the same scene via fast StretchBlt instead of re-rasterizing GDI+ per pixel */
+void        diagram_render_cached_hdc_ex(HDC hdc, const DiagScene* sc, const DiagTheme* dth,
+                                         FontCache* fc, int x, int y, int dst_w, int dst_h,
+                                         int fast_scale);
 void        diagram_bmp_cache_clear(void);
 
 /* Render scene into an offscreen 24/32-bit HBITMAP at given scale_pct (e.g. 100 or 200 for HiDPI export) */

@@ -27,14 +27,22 @@ void render_surface_free(RenderSurface* rs) {
 HDC render_surface_begin(RenderSurface* rs, HDC target_dc, int w, int h) {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    if (!rs->mem_dc || rs->w != w || rs->h != h) {
+    if (!rs->mem_dc || w > rs->cap_w || h > rs->cap_h ||
+        (rs->cap_w > 512 && w + 384 < rs->cap_w) ||
+        (rs->cap_h > 512 && h + 384 < rs->cap_h)) {
+        int nw = (w + 127) & ~127;
+        int nh = (h + 127) & ~127;
+        if (nw < 128) nw = 128;
+        if (nh < 128) nh = 128;
         render_surface_free(rs);
         rs->mem_dc  = CreateCompatibleDC(target_dc);
-        rs->bmp     = CreateCompatibleBitmap(target_dc, w, h);
+        rs->bmp     = CreateCompatibleBitmap(target_dc, nw, nh);
         rs->old_bmp = SelectObject(rs->mem_dc, rs->bmp);
-        rs->w = w;
-        rs->h = h;
+        rs->cap_w = nw;
+        rs->cap_h = nh;
     }
+    rs->w = w;
+    rs->h = h;
     return rs->mem_dc;
 }
 
@@ -290,6 +298,70 @@ static int render_bg_image(HDC hdc, int view_w, int view_h,
     if (!bc->proc_bmp || bc->proc_w <= 0 || bc->proc_h <= 0) return 0;
 
     fit = st->anno->bg_img_fit;
+
+    /* Interactive resize/zoom fast path: avoid reallocating view_bmp + HALFTONE on every pixel! */
+    if (st->fast_interactive &&
+        (!bc->view_dc || !bc->view_bmp ||
+         bc->view_w != view_w || bc->view_h != view_h ||
+         bc->view_fit != (int)fit || bc->view_bg != th->bg ||
+         bc->view_proc_gen != bc->proc_gen)) {
+        HDC idc;
+        HGDIOBJ ob;
+        int iw = bc->proc_w;
+        int ih = bc->proc_h;
+        if (fit == ANNO_BGFIT_CONTAIN || fit == ANNO_BGFIT_CENTER) {
+            fill_solid(hdc, cx0, cy0, cw, ch, th->bg);
+        }
+        idc = CreateCompatibleDC(hdc);
+        if (idc) {
+            int old_mode = SetStretchBltMode(hdc, COLORONCOLOR);
+            ob = SelectObject(idc, bc->proc_bmp);
+            if (fit == ANNO_BGFIT_COVER) {
+                if (iw * view_h > view_w * ih) {
+                    int sw = MulDiv(ih, view_w, view_h);
+                    int sx = (iw - sw) / 2;
+                    if (sw < 1) sw = 1;
+                    if (sx < 0) sx = 0;
+                    StretchBlt(hdc, 0, 0, view_w, view_h, idc, sx, 0, sw, ih, SRCCOPY);
+                } else {
+                    int sh = MulDiv(iw, view_h, view_w);
+                    int sy = (ih - sh) / 2;
+                    if (sh < 1) sh = 1;
+                    if (sy < 0) sy = 0;
+                    StretchBlt(hdc, 0, 0, view_w, view_h, idc, 0, sy, iw, sh, SRCCOPY);
+                }
+            } else if (fit == ANNO_BGFIT_CONTAIN) {
+                int dw, dh, dx, dy;
+                if (iw * view_h > view_w * ih) {
+                    dw = view_w;
+                    dh = MulDiv(view_w, ih, iw);
+                } else {
+                    dh = view_h;
+                    dw = MulDiv(view_h, iw, ih);
+                }
+                dx = (view_w - dw) / 2;
+                dy = (view_h - dh) / 2;
+                StretchBlt(hdc, dx, dy, dw, dh, idc, 0, 0, iw, ih, SRCCOPY);
+            } else if (fit == ANNO_BGFIT_STRETCH) {
+                StretchBlt(hdc, 0, 0, view_w, view_h, idc, 0, 0, iw, ih, SRCCOPY);
+            } else if (fit == ANNO_BGFIT_TILE) {
+                int tx, ty;
+                for (ty = 0; ty < view_h; ty += ih) {
+                    for (tx = 0; tx < view_w; tx += iw) {
+                        BitBlt(hdc, tx, ty, iw, ih, idc, 0, 0, SRCCOPY);
+                    }
+                }
+            } else {
+                int dx = (view_w - iw) / 2;
+                int dy = (view_h - ih) / 2;
+                BitBlt(hdc, dx, dy, iw, ih, idc, 0, 0, SRCCOPY);
+            }
+            SetStretchBltMode(hdc, old_mode);
+            SelectObject(idc, ob);
+            DeleteDC(idc);
+        }
+        return 1;
+    }
 
     /* Stage-3 Viewport-Ready Native DDB Cache: rebuild ONLY on resize/fit/theme/image change! */
     if (!bc->view_dc || !bc->view_bmp ||
@@ -808,8 +880,8 @@ static void render_rich_lines(HDC hdc, const MdDoc* doc, const DocLayout* lo,
                     if (im->width == seg->w && im->height == seg->h) {
                         BitBlt(hdc, sx, iy, seg->w, seg->h, idc, 0, 0, SRCCOPY);
                     } else {
-                        SetStretchBltMode(hdc, HALFTONE);
-                        SetBrushOrgEx(hdc, 0, 0, NULL);
+                        SetStretchBltMode(hdc, st->fast_interactive ? COLORONCOLOR : HALFTONE);
+                        if (!st->fast_interactive) SetBrushOrgEx(hdc, 0, 0, NULL);
                         StretchBlt(hdc, sx, iy, seg->w, seg->h, idc, 0, 0, im->width, im->height, SRCCOPY);
                     }
                     SelectObject(idc, ob);
@@ -1443,9 +1515,10 @@ void render_document(HDC hdc, int view_w, int view_h,
                                            lb->diag_draw_x, lb->diag_draw_y - st->scroll_y,
                                            lb->diag_draw_w, lb->diag_draw_h, 1);
                     } else {
-                        diagram_render_cached_hdc(hdc, sc, &dth, fc,
-                                                  lb->diag_draw_x, lb->diag_draw_y - st->scroll_y,
-                                                  lb->diag_draw_w, lb->diag_draw_h);
+                        diagram_render_cached_hdc_ex(hdc, sc, &dth, fc,
+                                                     lb->diag_draw_x, lb->diag_draw_y - st->scroll_y,
+                                                     lb->diag_draw_w, lb->diag_draw_h,
+                                                     st->fast_interactive);
                     }
                 } else {
                     int body_top = top + hdr_h;

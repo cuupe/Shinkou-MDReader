@@ -115,6 +115,7 @@ void config_init_defaults(AppConfig* cfg) {
     cfg->auto_reload      = 1;
     cfg->edit_split_pct   = 48;
     cfg->use_builtin_math = 1;
+    cfg->smooth_scroll    = 1;
     cfg->bg_img_fit       = 0;
     cfg->bg_img_opacity   = 35;
     cfg->bg_img_auto      = 1;
@@ -185,6 +186,7 @@ int config_load_file(AppConfig* cfg, const WCHAR* path) {
                         if (iv >= 20 && iv <= 80) cfg->edit_split_pct = iv;
                     }
                     else if (key_eq(k, kl, "use_builtin_math") && parse_int_s(v, vl, &iv)) { cfg->use_builtin_math = iv ? 1 : 0; }
+                    else if (key_eq(k, kl, "smooth_scroll") && parse_int_s(v, vl, &iv)) { cfg->smooth_scroll = iv ? 1 : 0; }
                     else if (key_eq(k, kl, "lang")) {
                         if (key_eq(v, vl, "zh-CN"))      { cfg->lang_id = 0; cfg->has_lang = 1; }
                         else if (key_eq(v, vl, "zh-TW")) { cfg->lang_id = 1; cfg->has_lang = 1; }
@@ -277,6 +279,7 @@ int config_save_file(const AppConfig* cfg, const WCHAR* path) {
     append_kv_int(&b, "auto_reload", cfg->auto_reload ? 1 : 0);
     append_kv_int(&b, "edit_split_pct", cfg->edit_split_pct);
     append_kv_int(&b, "use_builtin_math", cfg->use_builtin_math ? 1 : 0);
+    append_kv_int(&b, "smooth_scroll", cfg->smooth_scroll ? 1 : 0);
     if (cfg->has_lang && cfg->lang_id >= 0 && cfg->lang_id <= 4) {
         xp_buf_append_str(&b, "lang=");
         xp_buf_append_str(&b, LANG_NAMES[cfg->lang_id]);

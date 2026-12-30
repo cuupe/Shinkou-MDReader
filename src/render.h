@@ -12,6 +12,8 @@ typedef struct RenderSurface {
     HGDIOBJ old_bmp;
     int     w;
     int     h;
+    int     cap_w;
+    int     cap_h;
 } RenderSurface;
 
 typedef struct RenderBgCache {
@@ -64,6 +66,7 @@ typedef struct RenderViewState {
     int              has_clip;
     RECT             clip_rc;
     int              is_print; /* 1 = vector Print/PDF mode (pure GDI diagrams, no screen buttons) */
+    int              fast_interactive; /* 1 = live resize/splitter/zoom (skip HALFTONE & GDI+ re-rasterization) */
 } RenderViewState;
 
 typedef struct RenderSidebarState {

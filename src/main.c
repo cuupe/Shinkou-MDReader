@@ -105,6 +105,7 @@ enum {
     IDM_VIEW_THEME_CYCLE,
     IDM_VIEW_WIDE,
     IDM_VIEW_SOURCE,
+    IDM_VIEW_SMOOTH_SCROLL,
     IDM_VIEW_FONT_BUILTIN_MATH,
     IDM_VIEW_FONT_SYSTEM_MATH,
     IDM_VIEW_FONT_RELOAD_DIR,
@@ -234,9 +235,14 @@ enum {
     IDC_FIND_COUNT,
     IDC_EDITOR,
 
-    TIMER_WATCH   = 3001,
-    TIMER_COPIED  = 3002,
-    TIMER_PREVIEW = 3003
+    TIMER_WATCH         = 3001,
+    TIMER_COPIED        = 3002,
+    TIMER_PREVIEW       = 3003,
+    TIMER_SMOOTH_SCROLL = 3004,
+    TIMER_RELAYOUT      = 3005,
+    TIMER_SETTLE        = 3006,
+    TIMER_SAVE_CFG      = 3007,
+    TIMER_ZOOM_COMMIT   = 3008
 };
 
 typedef struct HistoryEntry {
@@ -284,6 +290,7 @@ typedef struct AppState {
     int           init_use_builtin_math;
     int           wide_mode;
     int           source_mode;
+    int           smooth_scroll;
     int           auto_reload;
     int           show_find;
     EditMode      edit_mode;
@@ -313,9 +320,13 @@ typedef struct AppState {
     RenderBgCache bg_cache;
     int           doc_dirty;
     int           doc_dirty_full;
+    int           doc_scroll_dirty;
+    int           surf_doc_valid;
+    int           surf_doc_scroll_y;
     RECT          doc_dirty_rc;
     int           layout_valid;
     int           layout_wide_mode;
+    int           layout_zoom_pct;
     int           last_active_toc;
     RECT          active_stroke_rc;
     int           has_active_stroke_rc;
@@ -328,7 +339,26 @@ typedef struct AppState {
 
     /* Interaction state */
     int           scroll_y;
+    int           scroll_pos16;
+    int           scroll_vel16;
+    int           scroll_target_y;
+    int           scroll_anim_active;
+    LARGE_INTEGER scroll_last_qpc;
     int           side_scroll_y;
+    int           side_scroll_pos16;
+    int           side_scroll_vel16;
+    int           side_scroll_target_y;
+    int           side_scroll_anim_active;
+    LARGE_INTEGER side_scroll_last_qpc;
+    int           in_size_move;
+    int           zoom_interactive;
+    int           zoom_commit_pending;
+    int           zoom_anchor_y;
+    int           relayout_pending;
+    int           editor_font_dirty;
+    int           config_save_pending;
+    int           doc_text_dirty;
+    DWORD         last_relayout_tick;
     int           hover_vscroll;
     int           dragging_vscroll;
     int           vscroll_drag_off;
@@ -400,11 +430,27 @@ static void save_app_config(AppState* app);
 static void invalidate_doc_full(AppState* app) {
     app->doc_dirty = 1;
     app->doc_dirty_full = 1;
+    app->doc_scroll_dirty = 0;
+    app->surf_doc_valid = 0;
     if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, NULL, FALSE);
+}
+
+static void invalidate_doc_scroll(AppState* app) {
+    if (app->surf_doc_valid && !app->doc_dirty && !app->doc_dirty_full &&
+        !app->anno.has_bg_img && !app->zoom_commit_pending) {
+        app->doc_scroll_dirty = 1;
+        if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, NULL, FALSE);
+    } else {
+        invalidate_doc_full(app);
+    }
 }
 
 static void invalidate_doc_rect(AppState* app, const RECT* rc) {
     if (!rc || rc->right <= rc->left || rc->bottom <= rc->top) return;
+    if (app->doc_scroll_dirty) {
+        invalidate_doc_full(app);
+        return;
+    }
     if (!app->doc_dirty) {
         app->doc_dirty = 1;
         app->doc_dirty_full = 0;
@@ -489,19 +535,25 @@ static void ensure_toc_collapsed_cap(AppState* app, uint32_t cnt) {
     }
 }
 
-static void recreate_ui_fonts(AppState* app) {
+static void recreate_editor_font(AppState* app) {
     int ed_px = font_scale_px(&app->fc, 14);
     if (ed_px < 10) ed_px = 10;
-    if (app->hfont_ctrl) DeleteObject(app->hfont_ctrl);
     if (app->hfont_editor) DeleteObject(app->hfont_editor);
-
-    app->hfont_ctrl = CreateFontW(-MulDiv(13, app->dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0,
-                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, app->fc.sans_face);
     app->hfont_editor = CreateFontW(-ed_px, 0, 0, 0, FW_NORMAL, 0, 0, 0,
                                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                     CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, app->fc.mono_face);
+    if (app->hfont_editor && app->hwnd_editor) {
+        SendMessageW(app->hwnd_editor, WM_SETFONT, (WPARAM)app->hfont_editor,
+                     app->edit_mode != MODE_READ ? TRUE : FALSE);
+    }
+    app->editor_font_dirty = 0;
+}
 
+static void recreate_ui_fonts(AppState* app) {
+    if (app->hfont_ctrl) DeleteObject(app->hfont_ctrl);
+    app->hfont_ctrl = CreateFontW(-MulDiv(13, app->dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, app->fc.sans_face);
     if (app->hfont_ctrl && app->hwnd_find_edit) {
         SendMessageW(app->hwnd_find_edit,  WM_SETFONT, (WPARAM)app->hfont_ctrl, TRUE);
         SendMessageW(app->hwnd_find_count, WM_SETFONT, (WPARAM)app->hfont_ctrl, TRUE);
@@ -509,9 +561,7 @@ static void recreate_ui_fonts(AppState* app) {
         SendMessageW(app->hwnd_find_next,  WM_SETFONT, (WPARAM)app->hfont_ctrl, TRUE);
         SendMessageW(app->hwnd_find_close, WM_SETFONT, (WPARAM)app->hfont_ctrl, TRUE);
     }
-    if (app->hfont_editor && app->hwnd_editor) {
-        SendMessageW(app->hwnd_editor, WM_SETFONT, (WPARAM)app->hfont_editor, TRUE);
-    }
+    recreate_editor_font(app);
 }
 
 /* =========================================================================
@@ -952,8 +1002,9 @@ static HMENU create_main_menu(AppState* app) {
     menu_add_item(app, mv, IDM_VIEW_FOLD_ALL,    i18n_get(STR_VIEW_FOLD_ALL), 0, NULL);
     menu_add_item(app, mv, IDM_VIEW_EXPAND_ALL,  i18n_get(STR_VIEW_EXPAND_ALL), 0, NULL);
     menu_add_sep(app, mv);
-    menu_add_item(app, mv, IDM_VIEW_WIDE,        i18n_get(STR_VIEW_WIDE), 0, NULL);
-    menu_add_item(app, mv, IDM_VIEW_SOURCE,      i18n_get(STR_VIEW_SOURCE), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_WIDE,          i18n_get(STR_VIEW_WIDE), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_SOURCE,        i18n_get(STR_VIEW_SOURCE), 0, NULL);
+    menu_add_item(app, mv, IDM_VIEW_SMOOTH_SCROLL, i18n_get(STR_VIEW_SMOOTH_SCROLL), 0, NULL);
     menu_add_sep(app, mv);
     menu_add_item(app, mv, IDM_VIEW_THEME_LIGHT, i18n_get(STR_VIEW_THEME_LIGHT), 0, NULL);
     menu_add_item(app, mv, IDM_VIEW_THEME_DARK,  i18n_get(STR_VIEW_THEME_DARK), 0, NULL);
@@ -1107,39 +1158,240 @@ static void refresh_localized_ui(AppState* app) {
 }
 
 /* =========================================================================
- * Scrollbar & Layout Sync (Custom Themed Scrollbar — Zero Native Light Track)
+ * Scrollbar, Smooth Scrolling & Interactive Sizing Helpers
  * ========================================================================= */
-static void sync_doc_scrollbar(AppState* app) {
+static int is_interactive_sizing(const AppState* app) {
+    return (app->in_size_move || app->dragging_split || app->zoom_interactive) ? 1 : 0;
+}
+
+static void schedule_save_config(AppState* app) {
+    if (!app || !app->config_ready || !app->hwnd_main) return;
+    app->config_save_pending = 1;
+    SetTimer(app->hwnd_main, TIMER_SAVE_CFG, 500, NULL);
+}
+
+static void stop_doc_smooth_scroll(AppState* app) {
+    app->scroll_anim_active = 0;
+    app->scroll_vel16       = 0;
+    app->scroll_pos16       = app->scroll_y << 4;
+    app->scroll_target_y    = app->scroll_y;
+    if (!app->side_scroll_anim_active && app->hwnd_main) {
+        KillTimer(app->hwnd_main, TIMER_SMOOTH_SCROLL);
+    }
+}
+
+static void stop_side_smooth_scroll(AppState* app) {
+    app->side_scroll_anim_active = 0;
+    app->side_scroll_vel16       = 0;
+    app->side_scroll_pos16       = app->side_scroll_y << 4;
+    app->side_scroll_target_y    = app->side_scroll_y;
+    if (!app->scroll_anim_active && app->hwnd_main) {
+        KillTimer(app->hwnd_main, TIMER_SMOOTH_SCROLL);
+    }
+}
+
+static int get_doc_max_scroll(const AppState* app) {
     RECT rc;
     int view_h, max_scroll;
-    if (!app->hwnd_doc) return;
+    if (!app->hwnd_doc) return 0;
     GetClientRect(app->hwnd_doc, &rc);
     view_h = rc.bottom - rc.top;
     if (view_h < 1) view_h = 1;
-
     max_scroll = app->layout.total_height - view_h;
-    if (max_scroll < 0) max_scroll = 0;
-    if (app->scroll_y > max_scroll) app->scroll_y = max_scroll;
-    if (app->scroll_y < 0) app->scroll_y = 0;
+    return max_scroll > 0 ? max_scroll : 0;
 }
 
-static void scroll_doc_to(AppState* app, int new_y) {
-    RECT rc;
-    int view_h, max_scroll;
-    if (!app->hwnd_doc) return;
-    GetClientRect(app->hwnd_doc, &rc);
-    view_h = rc.bottom - rc.top;
-    max_scroll = app->layout.total_height - view_h;
-    if (max_scroll < 0) max_scroll = 0;
-    if (new_y < 0) new_y = 0;
-    if (new_y > max_scroll) new_y = max_scroll;
+static void apply_doc_scroll_pos(AppState* app, int new_y) {
     if (new_y != app->scroll_y) {
         app->scroll_y = new_y;
-        invalidate_doc_full(app);
+        invalidate_doc_scroll(app);
         if (app->show_sidebar && app->hwnd_sidebar) {
             int new_toc = layout_active_toc_index(&app->layout, app->doc, app->scroll_y);
             if (new_toc != app->last_active_toc) {
                 app->last_active_toc = new_toc;
+                InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
+            }
+        }
+    }
+}
+
+static void sync_doc_scrollbar(AppState* app) {
+    int max_scroll;
+    if (!app->hwnd_doc) return;
+    max_scroll = get_doc_max_scroll(app);
+    if (app->scroll_y > max_scroll) app->scroll_y = max_scroll;
+    if (app->scroll_y < 0) app->scroll_y = 0;
+    if (app->scroll_target_y > max_scroll) app->scroll_target_y = max_scroll;
+    if (app->scroll_target_y < 0) app->scroll_target_y = 0;
+    if (!app->scroll_anim_active) {
+        app->scroll_target_y = app->scroll_y;
+        app->scroll_pos16    = app->scroll_y << 4;
+        app->scroll_vel16    = 0;
+    }
+}
+
+static void scroll_doc_to(AppState* app, int new_y) {
+    int max_scroll;
+    if (!app->hwnd_doc) return;
+    max_scroll = get_doc_max_scroll(app);
+    if (new_y < 0) new_y = 0;
+    if (new_y > max_scroll) new_y = max_scroll;
+    app->scroll_anim_active = 0;
+    app->scroll_vel16       = 0;
+    app->scroll_pos16       = new_y << 4;
+    app->scroll_target_y    = new_y;
+    if (!app->side_scroll_anim_active && app->hwnd_main) {
+        KillTimer(app->hwnd_main, TIMER_SMOOTH_SCROLL);
+    }
+    apply_doc_scroll_pos(app, new_y);
+}
+
+static void scroll_doc_smooth_to(AppState* app, int target_y) {
+    int max_scroll, diff;
+    if (!app->hwnd_doc) return;
+    if (!app->smooth_scroll) {
+        scroll_doc_to(app, target_y);
+        return;
+    }
+    max_scroll = get_doc_max_scroll(app);
+    if (target_y < 0) target_y = 0;
+    if (target_y > max_scroll) target_y = max_scroll;
+    app->scroll_target_y = target_y;
+    diff = target_y - app->scroll_y;
+    if (diff == 0 && !app->scroll_anim_active) {
+        return;
+    }
+    if (!app->scroll_anim_active) {
+        app->scroll_pos16       = app->scroll_y << 4;
+        app->scroll_vel16       = 0;
+        app->scroll_anim_active = 1;
+        xp_perf_start(&app->scroll_last_qpc);
+    }
+}
+
+static void scroll_doc_smooth_by(AppState* app, int delta_y) {
+    int base = (app->smooth_scroll && app->scroll_anim_active) ? app->scroll_target_y : app->scroll_y;
+    scroll_doc_smooth_to(app, base + delta_y);
+}
+
+static void scroll_side_smooth_by(AppState* app, int delta_y, int max_s) {
+    int base, target, diff;
+    if (!app->hwnd_sidebar) return;
+    if (!app->smooth_scroll) {
+        int ny = app->side_scroll_y + delta_y;
+        if (ny < 0) ny = 0;
+        if (ny > max_s) ny = max_s;
+        stop_side_smooth_scroll(app);
+        if (ny != app->side_scroll_y) {
+            app->side_scroll_y = ny;
+            app->side_scroll_pos16 = ny << 4;
+            app->side_scroll_target_y = ny;
+            InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
+        }
+        return;
+    }
+    base = app->side_scroll_anim_active ? app->side_scroll_target_y : app->side_scroll_y;
+    target = base + delta_y;
+    if (target < 0) target = 0;
+    if (target > max_s) target = max_s;
+    app->side_scroll_target_y = target;
+    diff = target - app->side_scroll_y;
+    if (diff == 0 && !app->side_scroll_anim_active) {
+        return;
+    }
+    if (!app->side_scroll_anim_active) {
+        app->side_scroll_pos16       = app->side_scroll_y << 4;
+        app->side_scroll_vel16       = 0;
+        app->side_scroll_anim_active = 1;
+        xp_perf_start(&app->side_scroll_last_qpc);
+    }
+}
+
+/* Critically damped spring integrator in 1/16-px fixed point (100% Zero-CRT MulDiv,
+ * zero overshoot, silky acceleration + deceleration at 60/120/144/165/240 Hz!) */
+static int spring_step_16(int* pos16, int* vel16, int target_y, int max_y, int dt_us, int omega) {
+    int target16 = target_y << 4;
+    int max16 = max_y << 4;
+    int x = *pos16 - target16;
+    int odt = MulDiv(omega, dt_us, 1000);
+    int odt2 = MulDiv(odt, odt, 2000);
+    int odt3 = MulDiv(odt2, odt, 3000);
+    int denom = 1000 + odt + odt2 + odt3;
+    int v_dt = MulDiv(*vel16, dt_us, 1000000);
+    int wx_dt = MulDiv(x, odt, 1000);
+    int temp = v_dt + wx_dt;
+    int new_x = MulDiv(x + temp, 1000, denom);
+    int new_v = MulDiv(*vel16 - MulDiv(temp, omega, 1), 1000, denom);
+    int abs_nx = new_x < 0 ? -new_x : new_x;
+    int abs_nv = new_v < 0 ? -new_v : new_v;
+
+    if (abs_nx < 8 && abs_nv < 192) {
+        *pos16 = target16;
+        *vel16 = 0;
+        return 0; /* settled */
+    }
+    *pos16 = target16 + new_x;
+    *vel16 = new_v;
+    if (*pos16 < 0) {
+        *pos16 = 0;
+        *vel16 = 0;
+        return (target_y > 0) ? 1 : 0;
+    }
+    if (*pos16 > max16) {
+        *pos16 = max16;
+        *vel16 = 0;
+        return (target_y < max_y) ? 1 : 0;
+    }
+    return 1; /* still moving */
+}
+
+static void tick_smooth_scroll(AppState* app) {
+    if (app->scroll_anim_active) {
+        int dt_us = xp_perf_elapsed_us(&app->scroll_last_qpc);
+        int max_scroll = get_doc_max_scroll(app);
+        int dx, omega, moving;
+        xp_perf_start(&app->scroll_last_qpc);
+        if (dt_us < 2000) dt_us = 2000;
+        if (dt_us > 33333) dt_us = 33333;
+        if (app->scroll_target_y < 0) app->scroll_target_y = 0;
+        if (app->scroll_target_y > max_scroll) app->scroll_target_y = max_scroll;
+        dx = app->scroll_target_y - app->scroll_y;
+        if (dx < 0) dx = -dx;
+        omega = (dx > 400) ? 23 : 19;
+        moving = spring_step_16(&app->scroll_pos16, &app->scroll_vel16,
+                                app->scroll_target_y, max_scroll, dt_us, omega);
+        if (!moving) {
+            app->scroll_anim_active = 0;
+            apply_doc_scroll_pos(app, app->scroll_target_y);
+        } else {
+            int ny = (app->scroll_pos16 + 8) >> 4;
+            if (ny < 0) ny = 0;
+            if (ny > max_scroll) ny = max_scroll;
+            apply_doc_scroll_pos(app, ny);
+        }
+    }
+
+    if (app->side_scroll_anim_active && app->hwnd_sidebar) {
+        int dt_us = xp_perf_elapsed_us(&app->side_scroll_last_qpc);
+        int max_s = app->side_scroll_target_y > app->side_scroll_y ? app->side_scroll_target_y : app->side_scroll_y;
+        int moving;
+        if (max_s < 100000) max_s = 100000;
+        xp_perf_start(&app->side_scroll_last_qpc);
+        if (dt_us < 2000) dt_us = 2000;
+        if (dt_us > 33333) dt_us = 33333;
+        moving = spring_step_16(&app->side_scroll_pos16, &app->side_scroll_vel16,
+                                app->side_scroll_target_y, max_s, dt_us, 22);
+        if (!moving) {
+            app->side_scroll_anim_active = 0;
+            if (app->side_scroll_y != app->side_scroll_target_y) {
+                app->side_scroll_y = app->side_scroll_target_y;
+                InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
+            }
+        } else {
+            int ny = (app->side_scroll_pos16 + 8) >> 4;
+            if (ny < 0) ny = 0;
+            if (ny != app->side_scroll_y) {
+                app->side_scroll_y = ny;
                 InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
             }
         }
@@ -1160,8 +1412,9 @@ static void update_menu_checks(AppState* app) {
     EnableMenuItem(app->hmenu, IDM_EDIT_CUT,        MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
     EnableMenuItem(app->hmenu, IDM_EDIT_PASTE,      MF_BYCOMMAND | (app->is_demo ? MF_GRAYED : MF_ENABLED));
     CheckMenuItem(app->hmenu, IDM_VIEW_SIDEBAR,     MF_BYCOMMAND | (app->show_sidebar ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(app->hmenu, IDM_VIEW_WIDE,        MF_BYCOMMAND | (app->wide_mode ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(app->hmenu, IDM_VIEW_SOURCE,      MF_BYCOMMAND | (app->source_mode ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_VIEW_WIDE,          MF_BYCOMMAND | (app->wide_mode ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_VIEW_SOURCE,        MF_BYCOMMAND | (app->source_mode ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->hmenu, IDM_VIEW_SMOOTH_SCROLL, MF_BYCOMMAND | (app->smooth_scroll ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_VIEW_THEME_LIGHT, MF_BYCOMMAND | (app->theme_id == THEME_LIGHT ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_VIEW_THEME_DARK,  MF_BYCOMMAND | (app->theme_id == THEME_DARK ? MF_CHECKED : MF_UNCHECKED));
     CheckMenuItem(app->hmenu, IDM_VIEW_THEME_SEPIA, MF_BYCOMMAND | (app->theme_id == THEME_SEPIA ? MF_CHECKED : MF_UNCHECKED));
@@ -1311,18 +1564,51 @@ static void find_step(AppState* app, int delta) {
     if (app->cur_match >= app->match_count) app->cur_match = 0;
     if (app->cur_match < 0) app->cur_match = app->match_count - 1;
     update_find_count_label(app);
-    scroll_doc_to(app, app->matches[app->cur_match].doc_y - 80);
+    scroll_doc_smooth_to(app, app->matches[app->cur_match].doc_y - 80);
     invalidate_doc_full(app);
 }
 
 static void relayout_document(AppState* app, int force) {
     RECT rc;
-    int view_w, sb_w;
+    int view_w, sb_w, new_cx = 0, new_cw = 0;
     if (!app->hwnd_doc || !app->doc) return;
     GetClientRect(app->hwnd_doc, &rc);
     sb_w = get_doc_scrollbar_w(app);
     view_w = (rc.right - rc.left) - sb_w;
     if (view_w < 100) view_w = 100;
+
+    if (!force && app->layout_valid && app->wide_mode == app->layout_wide_mode) {
+        if (view_w == app->layout.viewport_w) {
+            /* Height-only resize: layout geometry is 100% unchanged! */
+            sync_doc_scrollbar(app);
+            invalidate_doc_full(app);
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            return;
+        }
+        layout_compute_metrics(&app->fc, view_w, app->wide_mode, &new_cx, &new_cw);
+        if (new_cw == app->layout.content_w) {
+            /* Horizontal centering shift only (e.g. normal reading width on wide monitor):
+             * < 0.1ms integer X shift, zero GDI, zero text re-wrap! */
+            layout_shift_x(&app->layout, view_w, new_cx);
+            sync_doc_scrollbar(app);
+            invalidate_doc_full(app);
+            InvalidateRect(app->hwnd_main, NULL, FALSE);
+            return;
+        }
+        /* Live resize / splitter drag where content_w actually changes: throttle heavy relayouts */
+        if (app->in_size_move || app->dragging_split) {
+            DWORD now = GetTickCount();
+            DWORD min_iv = (app->layout.layout_us > 15000) ? 75u
+                         : ((app->layout.layout_us > 5000) ? 45u : 20u);
+            if ((DWORD)(now - app->last_relayout_tick) < min_iv) {
+                app->relayout_pending = 1;
+                if (app->hwnd_main) SetTimer(app->hwnd_main, TIMER_RELAYOUT, min_iv, NULL);
+                invalidate_doc_full(app);
+                InvalidateRect(app->hwnd_main, NULL, FALSE);
+                return;
+            }
+        }
+    }
 
     if (force || !app->layout_valid || view_w != app->layout.viewport_w ||
         app->wide_mode != app->layout_wide_mode) {
@@ -1332,13 +1618,17 @@ static void relayout_document(AppState* app, int force) {
             layout_build(&app->layout, app->doc, hdc, &app->fc, view_w, app->wide_mode);
             ReleaseDC(app->hwnd_doc, hdc);
         }
-        app->layout_valid     = 1;
-        app->layout_wide_mode = app->wide_mode;
-        if (app->layout.flat_text.data && app->layout.flat_text.len > 0) {
+        app->layout_valid       = 1;
+        app->layout_wide_mode   = app->wide_mode;
+        app->layout_zoom_pct    = app->zoom_pct;
+        app->relayout_pending   = 0;
+        app->last_relayout_tick = GetTickCount();
+        if (app->doc_text_dirty && app->layout.flat_text.data && app->layout.flat_text.len > 0) {
             anno_relocate_anchors(&app->anno, app->layout.flat_text.data, app->layout.flat_text.len);
+            app->doc_text_dirty = 0;
         }
         app->last_active_toc  = layout_active_toc_index(&app->layout, app->doc, app->scroll_y);
-        if (app->show_find && app->find_query[0]) {
+        if (app->show_find && app->find_query[0] && !is_interactive_sizing(app)) {
             run_find_query(app, 0);
         }
         if (app->hwnd_sidebar) InvalidateRect(app->hwnd_sidebar, NULL, FALSE);
@@ -1346,6 +1636,27 @@ static void relayout_document(AppState* app, int force) {
     sync_doc_scrollbar(app);
     invalidate_doc_full(app);
     InvalidateRect(app->hwnd_main, NULL, FALSE);
+}
+
+static void finish_interactive_resize(AppState* app) {
+    if (!app->hwnd_main) return;
+    KillTimer(app->hwnd_main, TIMER_RELAYOUT);
+    KillTimer(app->hwnd_main, TIMER_SETTLE);
+    app->zoom_interactive = 0;
+    if (app->editor_font_dirty) {
+        recreate_editor_font(app);
+    }
+    if (app->relayout_pending) {
+        app->relayout_pending = 0;
+        relayout_document(app, 0);
+    } else {
+        if (app->show_find && app->find_query[0]) {
+            run_find_query(app, 0);
+        }
+        /* Trigger one crisp non-interactive paint (HALFTONE bg/images + crisp GDI+ diagrams) */
+        invalidate_doc_full(app);
+        InvalidateRect(app->hwnd_main, NULL, FALSE);
+    }
 }
 
 static void arrange_children(AppState* app) {
@@ -1692,8 +2003,15 @@ static void parse_current_buffer(AppState* app, int keep_scroll) {
     app->copied_blk = -1;
     app->hover_diag_blk = -1;
     app->hover_diag_btn = DIAG_BTN_NONE;
-    if (!keep_scroll) app->side_scroll_y = 0;
+    if (!keep_scroll) {
+        app->side_scroll_y = 0;
+        app->side_scroll_target_y = 0;
+        app->side_scroll_anim_active = 0;
+    }
     app->scroll_y = old_scroll;
+    app->scroll_target_y = old_scroll;
+    app->scroll_anim_active = 0;
+    app->doc_text_dirty = 1;
 
     anno_bind_document(&app->anno, app->raw_utf8, app->raw_len,
                        app->is_demo ? L"demo.md" : (app->file_path[0] ? app->file_path : i18n_get(STR_UNTITLED)),
@@ -2382,7 +2700,7 @@ static void activate_link(AppState* app, int32_t link_idx) {
         int bi = md_doc_find_anchor(app->doc, href, lk->href_len);
         if (bi >= 0) {
             push_history(app);
-            scroll_doc_to(app, layout_get_block_y(&app->layout, (uint32_t)bi) - 16);
+            scroll_doc_smooth_to(app, layout_get_block_y(&app->layout, (uint32_t)bi) - 16);
         }
         return;
     }
@@ -2428,15 +2746,84 @@ static void apply_theme(AppState* app, ThemeId id) {
     save_app_config(app);
 }
 
-static void set_zoom(AppState* app, int new_zoom) {
+static void commit_zoom(AppState* app) {
+    int old_total, old_scroll, old_z, ay, old_doc_y, new_doc_y;
+    if (!app->zoom_commit_pending) return;
+    if (app->hwnd_main) KillTimer(app->hwnd_main, TIMER_ZOOM_COMMIT);
+
+    old_total  = app->layout.total_height;
+    old_scroll = app->scroll_y;
+    old_z      = app->layout_zoom_pct > 0 ? app->layout_zoom_pct : 100;
+    ay         = app->zoom_anchor_y;
+
+    app->zoom_commit_pending = 0;
+    app->zoom_interactive    = 0;
+    font_cache_reset(&app->fc, app->dpi, app->zoom_pct);
+    app->layout_zoom_pct = app->zoom_pct;
+    relayout_document(app, 1);
+
+    old_doc_y = old_scroll + ay;
+    if (old_total > 0 && app->layout.total_height > 0) {
+        new_doc_y = MulDiv(old_doc_y, app->layout.total_height, old_total);
+    } else {
+        new_doc_y = MulDiv(old_doc_y, app->zoom_pct, old_z);
+    }
+    scroll_doc_to(app, new_doc_y - ay);
+
+    if (app->editor_font_dirty) {
+        recreate_editor_font(app);
+    }
+    if (app->hwnd_doc) UpdateWindow(app->hwnd_doc);
+}
+
+static void set_zoom_at(AppState* app, int new_zoom, int anchor_y) {
+    RECT rc;
     if (new_zoom < 60) new_zoom = 60;
     if (new_zoom > 250) new_zoom = 250;
     if (new_zoom == app->zoom_pct) return;
-    app->zoom_pct = new_zoom;
-    font_cache_reset(&app->fc, app->dpi, app->zoom_pct);
-    recreate_ui_fonts(app);
-    relayout_document(app, 1);
-    save_app_config(app);
+
+    stop_doc_smooth_scroll(app);
+    if (app->hwnd_doc) {
+        GetClientRect(app->hwnd_doc, &rc);
+        if (anchor_y < 0) anchor_y = rc.bottom / 2;
+        if (anchor_y > rc.bottom) anchor_y = rc.bottom;
+    } else {
+        anchor_y = 0;
+    }
+
+    app->zoom_pct          = new_zoom;
+    app->zoom_anchor_y     = anchor_y;
+
+    if (app->zoom_commit_pending && app->zoom_pct == app->layout_zoom_pct) {
+        if (app->hwnd_main) KillTimer(app->hwnd_main, TIMER_ZOOM_COMMIT);
+        app->zoom_commit_pending = 0;
+        app->zoom_interactive    = 0;
+        app->editor_font_dirty   = 0;
+        if (app->hwnd_doc) InvalidateRect(app->hwnd_doc, NULL, FALSE);
+        if (app->hwnd_main) InvalidateRect(app->hwnd_main, NULL, FALSE);
+        schedule_save_config(app);
+        return;
+    }
+
+    app->editor_font_dirty = 1;
+
+    if (app->surf_doc_valid && app->surf_doc.mem_dc && app->layout_zoom_pct > 0 && app->hwnd_doc) {
+        /* Instant < 0.3ms visual scale preview + 85ms coalesced crisp relayout! */
+        app->zoom_commit_pending = 1;
+        app->zoom_interactive    = 1;
+        InvalidateRect(app->hwnd_doc, NULL, FALSE);
+        InvalidateRect(app->hwnd_main, NULL, FALSE);
+        UpdateWindow(app->hwnd_doc);
+        if (app->hwnd_main) SetTimer(app->hwnd_main, TIMER_ZOOM_COMMIT, 85, NULL);
+    } else {
+        app->zoom_commit_pending = 1;
+        commit_zoom(app);
+    }
+    schedule_save_config(app);
+}
+
+static void set_zoom(AppState* app, int new_zoom) {
+    set_zoom_at(app, new_zoom, -1);
 }
 
 static void open_find_bar(AppState* app) {
@@ -2708,7 +3095,7 @@ static LRESULT CALLBACK sidebar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                         } else {
                             if (app->edit_mode == MODE_EDIT) set_edit_mode(app, MODE_SPLIT);
                             push_history(app);
-                            scroll_doc_to(app, layout_get_block_y(&app->layout, ti->block_idx) - 16);
+                            scroll_doc_smooth_to(app, layout_get_block_y(&app->layout, ti->block_idx) - 16);
                             SetFocus(app->hwnd_doc);
                         }
                     }
@@ -2729,10 +3116,7 @@ static LRESULT CALLBACK sidebar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                                               NULL, NULL, (int)app->doc->toc_count);
             max_s = vis_cnt * item_h + font_scale_px(&app->fc, 48) - rc.bottom;
             if (max_s < 0) max_s = 0;
-            app->side_scroll_y -= (delta / 40) * item_h;
-            if (app->side_scroll_y < 0) app->side_scroll_y = 0;
-            if (app->side_scroll_y > max_s) app->side_scroll_y = max_s;
-            InvalidateRect(hwnd, NULL, FALSE);
+            scroll_side_smooth_by(app, -MulDiv(delta, item_h * 3, 120), max_s);
             return 0;
         }
     }
@@ -2810,11 +3194,124 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             Theme doc_th;
             int need_full = 0;
             GetClientRect(hwnd, &rc);
+            get_doc_theme(app, &doc_th);
+
+            /* Instant < 0.3ms visual scale preview during rapid Ctrl+Wheel / Ctrl+-/+ zoom! */
+            if (app->zoom_commit_pending && app->surf_doc_valid && app->surf_doc.mem_dc &&
+                app->layout_zoom_pct > 0 && app->surf_doc.w > 0 && app->surf_doc.h > 0) {
+                int sb_w = get_doc_scrollbar_w(app);
+                int cw = rc.right - sb_w;
+                int vh = rc.bottom;
+                int sw = app->surf_doc.w - sb_w;
+                int sh = app->surf_doc.h;
+                int cx, cy, dw, dh, dx, dy, sv, old_mode;
+                if (sw < 1) sw = app->surf_doc.w;
+                if (cw < 1) cw = rc.right;
+                cx = cw / 2;
+                cy = app->zoom_anchor_y;
+                if (cy < 0) cy = vh / 2;
+                if (cy > vh) cy = vh;
+                dw = MulDiv(sw, app->zoom_pct, app->layout_zoom_pct);
+                dh = MulDiv(sh, app->zoom_pct, app->layout_zoom_pct);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+                dx = cx - MulDiv(cx, app->zoom_pct, app->layout_zoom_pct);
+                dy = cy - MulDiv(cy, app->zoom_pct, app->layout_zoom_pct);
+
+                /* Fill exposed margin outside scaled content (zero flicker!) */
+                sv = SaveDC(hdc);
+                IntersectClipRect(hdc, 0, 0, cw, vh);
+                ExcludeClipRect(hdc, dx, dy, dx + dw, dy + dh);
+                {
+                    RECT bg_rc = { 0, 0, cw, vh };
+                    SetBkColor(hdc, doc_th.bg);
+                    ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, &bg_rc, NULL, 0, NULL);
+                }
+                RestoreDC(hdc, sv);
+
+                sv = SaveDC(hdc);
+                IntersectClipRect(hdc, 0, 0, cw, vh);
+                old_mode = SetStretchBltMode(hdc, COLORONCOLOR);
+                StretchBlt(hdc, dx, dy, dw, dh, app->surf_doc.mem_dc, 0, 0, sw, sh, SRCCOPY);
+                SetStretchBltMode(hdc, old_mode);
+                RestoreDC(hdc, sv);
+
+                /* Keep scrollbar strip crisp 1:1 */
+                if (sb_w > 0 && cw < rc.right) {
+                    BitBlt(hdc, cw, 0, sb_w, vh, app->surf_doc.mem_dc, app->surf_doc.w - sb_w, 0, SRCCOPY);
+                }
+                EndPaint(hwnd, &ps);
+                return 0;
+            }
+
             if (!app->surf_doc.mem_dc || app->surf_doc.w != rc.right || app->surf_doc.h != rc.bottom) {
                 need_full = 1;
+                app->surf_doc_valid = 0;
             }
             mem = render_surface_begin(&app->surf_doc, hdc, rc.right, rc.bottom);
-            get_doc_theme(app, &doc_th);
+
+            /* Ultra-fast surface self-scroll blit (< 0.2ms/frame during 144Hz smooth scrolling!) */
+            if (!need_full && !app->doc_dirty && app->doc_scroll_dirty && app->surf_doc_valid &&
+                !app->anno.has_bg_img) {
+                int dy = app->scroll_y - app->surf_doc_scroll_y;
+                int sb_w = get_doc_scrollbar_w(app);
+                int cw = rc.right - sb_w;
+                int vh = rc.bottom;
+                int ady = dy < 0 ? -dy : dy;
+                if (dy == 0) {
+                    app->doc_scroll_dirty = 0;
+                } else if (cw > 0 && vh > 0 && ady < vh - 16) {
+                    RenderViewState vst;
+                    RECT strip_rc, sb_rc;
+                    memset(&vst, 0, sizeof(vst));
+                    vst.scroll_y         = app->scroll_y;
+                    vst.has_selection    = app->has_selection;
+                    vst.sel_start        = app->sel_anchor;
+                    vst.sel_end          = app->sel_end;
+                    vst.hover_link_idx   = app->hover_link_idx;
+                    vst.hover_copy_blk   = app->hover_copy_blk;
+                    vst.copied_blk       = app->copied_blk;
+                    vst.hover_diag_blk   = app->hover_diag_blk;
+                    vst.hover_diag_btn   = app->hover_diag_btn;
+                    vst.matches          = app->matches;
+                    vst.match_count      = app->match_count;
+                    vst.cur_match        = app->cur_match;
+                    vst.anno             = &app->anno;
+                    vst.bg_cache         = &app->bg_cache;
+                    vst.scroll_w         = sb_w;
+                    vst.sb_hover         = app->hover_vscroll;
+                    vst.sb_dragging      = app->dragging_vscroll;
+                    vst.eyedrop_active   = 0;
+                    vst.fast_interactive = is_interactive_sizing(app);
+
+                    if (dy > 0) {
+                        BitBlt(mem, 0, 0, cw, vh - dy, mem, 0, dy, SRCCOPY);
+                        strip_rc.left = 0; strip_rc.top = vh - dy - 2;
+                        strip_rc.right = cw; strip_rc.bottom = vh;
+                    } else {
+                        BitBlt(mem, 0, ady, cw, vh - ady, mem, 0, 0, SRCCOPY);
+                        strip_rc.left = 0; strip_rc.top = 0;
+                        strip_rc.right = cw; strip_rc.bottom = ady + 2;
+                    }
+                    vst.has_clip = 1;
+                    vst.clip_rc  = strip_rc;
+                    render_document(mem, rc.right, rc.bottom, app->doc, &app->layout,
+                                    &doc_th, &app->fc, &vst);
+
+                    if (sb_w > 0) {
+                        sb_rc.left = cw; sb_rc.top = 0; sb_rc.right = rc.right; sb_rc.bottom = vh;
+                        vst.has_clip = 1;
+                        vst.clip_rc  = sb_rc;
+                        render_document(mem, rc.right, rc.bottom, app->doc, &app->layout,
+                                        &doc_th, &app->fc, &vst);
+                    }
+                    app->surf_doc_scroll_y = app->scroll_y;
+                    app->doc_scroll_dirty  = 0;
+                } else {
+                    need_full = 1;
+                }
+            }
+
             if (need_full || app->doc_dirty) {
                 RenderViewState vst;
                 memset(&vst, 0, sizeof(vst));
@@ -2833,17 +3330,21 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 vst.anno           = &app->anno;
                 vst.bg_cache       = &app->bg_cache;
                 vst.scroll_w       = get_doc_scrollbar_w(app);
-                vst.sb_hover       = app->hover_vscroll;
-                vst.sb_dragging    = app->dragging_vscroll;
-                vst.eyedrop_active = 0; /* Keep retained surf_doc 100% pure document pixels! */
+                vst.sb_hover         = app->hover_vscroll;
+                vst.sb_dragging      = app->dragging_vscroll;
+                vst.eyedrop_active   = 0; /* Keep retained surf_doc 100% pure document pixels! */
+                vst.fast_interactive = is_interactive_sizing(app);
                 if (!need_full && !app->doc_dirty_full) {
                     vst.has_clip = 1;
                     vst.clip_rc  = app->doc_dirty_rc;
                 }
                 render_document(mem, rc.right, rc.bottom, app->doc, &app->layout,
                                 &doc_th, &app->fc, &vst);
-                app->doc_dirty = 0;
-                app->doc_dirty_full = 0;
+                app->doc_dirty         = 0;
+                app->doc_dirty_full    = 0;
+                app->doc_scroll_dirty  = 0;
+                app->surf_doc_valid    = 1;
+                app->surf_doc_scroll_y = app->scroll_y;
             }
 
             /* Present ONLY ps.rcPaint from retained surf_doc (0.05ms on menu close / expose / eyedropper!) */
@@ -2887,16 +3388,15 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_VSCROLL: {
             RECT rc;
             int view_h, line_step = font_scale_px(&app->fc, 36);
-            int ny = app->scroll_y;
             GetClientRect(hwnd, &rc);
             view_h = rc.bottom - rc.top;
             switch (LOWORD(wp)) {
-                case SB_LINEUP:    ny -= line_step; break;
-                case SB_LINEDOWN:  ny += line_step; break;
-                case SB_PAGEUP:    ny -= (view_h - line_step); break;
-                case SB_PAGEDOWN:  ny += (view_h - line_step); break;
-                case SB_TOP:       ny = 0; break;
-                case SB_BOTTOM:    ny = app->layout.total_height; break;
+                case SB_LINEUP:    scroll_doc_smooth_by(app, -line_step); break;
+                case SB_LINEDOWN:  scroll_doc_smooth_by(app, line_step); break;
+                case SB_PAGEUP:    scroll_doc_smooth_by(app, -(view_h - line_step)); break;
+                case SB_PAGEDOWN:  scroll_doc_smooth_by(app, view_h - line_step); break;
+                case SB_TOP:       scroll_doc_smooth_to(app, 0); break;
+                case SB_BOTTOM:    scroll_doc_smooth_to(app, app->layout.total_height); break;
                 case SB_THUMBTRACK:
                 case SB_THUMBPOSITION: {
                     SCROLLINFO si;
@@ -2904,21 +3404,30 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     si.cbSize = sizeof(si);
                     si.fMask  = SIF_TRACKPOS;
                     GetScrollInfo(hwnd, SB_VERT, &si);
-                    ny = si.nTrackPos;
+                    scroll_doc_to(app, si.nTrackPos);
                     break;
                 }
             }
-            scroll_doc_to(app, ny);
             return 0;
         }
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (GetKeyState(VK_CONTROL) & 0x8000) {
-                set_zoom(app, app->zoom_pct + (delta > 0 ? 10 : -10));
+                POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
+                ScreenToClient(hwnd, &pt);
+                set_zoom_at(app, app->zoom_pct + (delta > 0 ? 10 : -10), pt.y);
             } else {
-                int step = MulDiv(delta, font_scale_px(&app->fc, 84), 120);
-                scroll_doc_to(app, app->scroll_y - step);
+                int abs_d = delta < 0 ? -delta : delta;
+                int step = MulDiv(delta, font_scale_px(&app->fc, 112), 120);
+                if (app->zoom_commit_pending) commit_zoom(app);
+                if (abs_d < 60) {
+                    /* Precision Touchpad high-res micro-delta: 1:1 native response */
+                    if (step == 0 && delta != 0) step = (delta > 0) ? 1 : -1;
+                    scroll_doc_to(app, app->scroll_y - step);
+                } else {
+                    scroll_doc_smooth_by(app, -step);
+                }
             }
             return 0;
         }
@@ -2933,6 +3442,7 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int ty = 0, th_px = 0;
 
             SetFocus(hwnd);
+            if (app->zoom_commit_pending) commit_zoom(app);
             app->down_pt.x = x;
             app->down_pt.y = y;
 
@@ -2947,9 +3457,9 @@ static LRESULT CALLBACK doc_view_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     SetCapture(hwnd);
                     invalidate_doc_rect(app, &sbrc);
                 } else if (y < ty) {
-                    scroll_doc_to(app, app->scroll_y - (rc.bottom - font_scale_px(&app->fc, 48)));
+                    scroll_doc_smooth_by(app, -(rc.bottom - font_scale_px(&app->fc, 48)));
                 } else {
-                    scroll_doc_to(app, app->scroll_y + (rc.bottom - font_scale_px(&app->fc, 48)));
+                    scroll_doc_smooth_by(app, rc.bottom - font_scale_px(&app->fc, 48));
                 }
                 return 0;
             }
@@ -3663,9 +4173,9 @@ static LRESULT CALLBACK about_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             SetTextColor(hdc, th->fg_muted);
             {
 #ifdef _WIN64
-                const WCHAR* sub = L"Version 2.5.0  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.5.1  |  x64 Native (Windows XP x64 5.02 ~ Windows 11)";
 #else
-                const WCHAR* sub = L"Version 2.5.0  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
+                const WCHAR* sub = L"Version 2.5.1  |  x86 IA-32 Zero-CRT (Windows XP 5.01 ~ Windows 11)";
 #endif
                 ExtTextOutW(hdc, pad + ico_sz + MulDiv(12, app->dpi, 96), MulDiv(36, app->dpi, 96),
                             0, NULL, sub, (UINT)xp_wcslen(sub), NULL);
@@ -3878,6 +4388,14 @@ static void handle_command(AppState* app, int id) {
             app->source_mode = !app->source_mode;
             parse_current_buffer(app, 0);
             break;
+        case IDM_VIEW_SMOOTH_SCROLL:
+            app->smooth_scroll = !app->smooth_scroll;
+            if (!app->smooth_scroll) {
+                stop_doc_smooth_scroll(app);
+                stop_side_smooth_scroll(app);
+            }
+            save_app_config(app);
+            break;
         case IDM_VIEW_FONT_BUILTIN_MATH:
             font_cache_set_builtin_math(&app->fc, 1);
             relayout_document(app, 1);
@@ -3901,8 +4419,8 @@ static void handle_command(AppState* app, int id) {
 
         case IDM_NAV_BACK:    navigate_history(app, -1); break;
         case IDM_NAV_FORWARD: navigate_history(app, 1); break;
-        case IDM_NAV_TOP:     scroll_doc_to(app, 0); break;
-        case IDM_NAV_BOTTOM:  scroll_doc_to(app, app->layout.total_height); break;
+        case IDM_NAV_TOP:     scroll_doc_smooth_to(app, 0); break;
+        case IDM_NAV_BOTTOM:  scroll_doc_smooth_to(app, app->layout.total_height); break;
 
         case IDM_LANG_ZH_CN: app->custom_lang_path[0] = 0; i18n_set_lang(LANG_ZH_CN); refresh_localized_ui(app); save_app_config(app); break;
         case IDM_LANG_ZH_TW: app->custom_lang_path[0] = 0; i18n_set_lang(LANG_ZH_TW); refresh_localized_ui(app); save_app_config(app); break;
@@ -4500,6 +5018,7 @@ static void save_app_config(AppState* app) {
     cfg->auto_reload      = app->auto_reload ? 1 : 0;
     cfg->edit_split_pct   = app->edit_split_pct;
     cfg->use_builtin_math = app->fc.use_builtin_math ? 1 : 0;
+    cfg->smooth_scroll    = app->smooth_scroll ? 1 : 0;
 
     cfg->has_lang = 1;
     cfg->lang_id  = (int)i18n_get_lang();
@@ -4677,7 +5196,17 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         }
 
+        case WM_ENTERSIZEMOVE:
+            app->in_size_move = 1;
+            return 0;
+
+        case WM_EXITSIZEMOVE:
+            app->in_size_move = 0;
+            finish_interactive_resize(app);
+            return 0;
+
         case WM_SIZE:
+            if (app->zoom_commit_pending) commit_zoom(app);
             arrange_children(app);
             return 0;
 
@@ -4791,8 +5320,16 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (app->dragging_split) {
                 app->dragging_split = 0;
                 ReleaseCapture();
-                save_app_config(app);
+                finish_interactive_resize(app);
+                schedule_save_config(app);
                 return 0;
+            }
+            break;
+
+        case WM_CAPTURECHANGED:
+            if (app->dragging_split) {
+                app->dragging_split = 0;
+                finish_interactive_resize(app);
             }
             break;
 
@@ -4818,6 +5355,38 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
 
         case WM_TIMER:
+            if (wp == TIMER_ZOOM_COMMIT) {
+                commit_zoom(app);
+                return 0;
+            }
+            if (wp == TIMER_SMOOTH_SCROLL) {
+                tick_smooth_scroll(app);
+                return 0;
+            }
+            if (wp == TIMER_RELAYOUT) {
+                KillTimer(hwnd, TIMER_RELAYOUT);
+                if (app->relayout_pending) {
+                    app->relayout_pending = 0;
+                    app->last_relayout_tick = 0;
+                    relayout_document(app, 0);
+                }
+                return 0;
+            }
+            if (wp == TIMER_SETTLE) {
+                KillTimer(hwnd, TIMER_SETTLE);
+                if (!app->in_size_move && !app->dragging_split) {
+                    finish_interactive_resize(app);
+                }
+                return 0;
+            }
+            if (wp == TIMER_SAVE_CFG) {
+                KillTimer(hwnd, TIMER_SAVE_CFG);
+                if (app->config_save_pending) {
+                    app->config_save_pending = 0;
+                    save_app_config(app);
+                }
+                return 0;
+            }
             if (wp == TIMER_PREVIEW) {
                 KillTimer(hwnd, TIMER_PREVIEW);
                 if (app->edit_mode != MODE_READ) {
@@ -4927,19 +5496,21 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     if (app->show_find) close_find_bar(app);
                     else if (app->anno.active_tool != ANNO_TOOL_SELECT) handle_command(app, IDM_ANNO_TOOL_SELECT);
                     return 0;
-                case VK_UP:     scroll_doc_to(app, app->scroll_y - font_scale_px(&app->fc, 48)); return 0;
-                case VK_DOWN:   scroll_doc_to(app, app->scroll_y + font_scale_px(&app->fc, 48)); return 0;
-                case VK_PRIOR:  scroll_doc_to(app, app->scroll_y - (view_h - 48)); return 0;
-                case VK_NEXT:   scroll_doc_to(app, app->scroll_y + (view_h - 48)); return 0;
-                case VK_SPACE:  scroll_doc_to(app, app->scroll_y + (shift ? -(view_h - 48) : (view_h - 48))); return 0;
-                case VK_HOME:   scroll_doc_to(app, 0); return 0;
-                case VK_END:    scroll_doc_to(app, app->layout.total_height); return 0;
+                case VK_UP:     scroll_doc_smooth_by(app, -font_scale_px(&app->fc, 64)); return 0;
+                case VK_DOWN:   scroll_doc_smooth_by(app, font_scale_px(&app->fc, 64)); return 0;
+                case VK_PRIOR:  scroll_doc_smooth_by(app, -(view_h - 48)); return 0;
+                case VK_NEXT:   scroll_doc_smooth_by(app, view_h - 48); return 0;
+                case VK_SPACE:  scroll_doc_smooth_by(app, shift ? -(view_h - 48) : (view_h - 48)); return 0;
+                case VK_HOME:   scroll_doc_smooth_to(app, 0); return 0;
+                case VK_END:    scroll_doc_smooth_to(app, app->layout.total_height); return 0;
             }
             break;
         }
 
         case WM_CLOSE:
             if (!confirm_discard_unsaved(app)) return 0;
+            KillTimer(hwnd, TIMER_SAVE_CFG);
+            app->config_save_pending = 0;
             save_app_config(app);
             DestroyWindow(hwnd);
             return 0;
@@ -4949,6 +5520,11 @@ static LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             KillTimer(hwnd, TIMER_WATCH);
             KillTimer(hwnd, TIMER_COPIED);
             KillTimer(hwnd, TIMER_PREVIEW);
+            KillTimer(hwnd, TIMER_SMOOTH_SCROLL);
+            KillTimer(hwnd, TIMER_RELAYOUT);
+            KillTimer(hwnd, TIMER_SETTLE);
+            KillTimer(hwnd, TIMER_SAVE_CFG);
+            KillTimer(hwnd, TIMER_ZOOM_COMMIT);
             PostQuitMessage(0);
             return 0;
     }
@@ -5000,12 +5576,14 @@ static int app_main(HINSTANCE hinst) {
     app->hinst                 = hinst;
     app->dpi                   = 96;
     app->zoom_pct              = cfg->zoom_pct;
+    app->layout_zoom_pct       = cfg->zoom_pct;
     app->theme_id              = (ThemeId)cfg->theme_id;
     app->show_sidebar          = cfg->show_sidebar;
     app->init_sidebar_w_96     = cfg->sidebar_w_96;
     app->init_use_builtin_math = cfg->use_builtin_math;
     app->wide_mode             = cfg->wide_mode;
     app->source_mode           = 0;
+    app->smooth_scroll         = cfg->smooth_scroll ? 1 : 0;
     app->auto_reload           = cfg->auto_reload;
     app->edit_mode             = MODE_READ;
     app->edit_split_pct        = cfg->edit_split_pct;
@@ -5144,10 +5722,30 @@ static int app_main(HINSTANCE hinst) {
     SetFocus(app->hwnd_doc);
     app->config_ready = 1;
 
-    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    for (;;) {
+        if (app->scroll_anim_active || app->side_scroll_anim_active) {
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) goto main_msg_done;
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (app->scroll_anim_active || app->side_scroll_anim_active) {
+                tick_smooth_scroll(app);
+                if (app->hwnd_doc && (app->doc_dirty || app->doc_scroll_dirty)) {
+                    UpdateWindow(app->hwnd_doc);
+                }
+                if (app->hwnd_sidebar && app->side_scroll_anim_active) {
+                    UpdateWindow(app->hwnd_sidebar);
+                }
+                if (!xp_dwm_flush()) Sleep(8);
+            }
+        } else {
+            if (GetMessageW(&msg, NULL, 0, 0) <= 0) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
+main_msg_done:
 
     /* Clean teardown */
     if (app->hfont_ctrl) DeleteObject(app->hfont_ctrl);

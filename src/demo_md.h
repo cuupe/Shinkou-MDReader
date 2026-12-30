@@ -5,7 +5,7 @@
 static const char DEMO_MARKDOWN_UTF8[] =
 "---\n"
 "title: Shinkou MDReader 内置完整示例\n"
-"version: v2.5.0\n"
+"version: v2.5.1\n"
 "engine: MD4C (CommonMark 0.31.2 + GFM) + Pure Win32 GDI + XPMath (SIL OFL)\n"
 "compat: Windows XP (5.01 IA-32 Zero-CRT) -> Windows 11 (x86 / x64)\n"
 "mode: 只读受保护示例（仅内置示例禁止修改与保存）\n"

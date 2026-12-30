@@ -21,6 +21,7 @@ typedef struct AppConfig {
     int      auto_reload;       /* 0/1 */
     int      edit_split_pct;    /* 20..80 */
     int      use_builtin_math;  /* 0/1 */
+    int      smooth_scroll;     /* 0/1 */
 
     /* Language preference */
     int      has_lang;

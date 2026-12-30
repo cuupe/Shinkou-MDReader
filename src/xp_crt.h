@@ -117,6 +117,7 @@ void   xp_init_dpi_awareness(void);
 int    xp_get_window_dpi(HWND hwnd);
 void   xp_set_dark_titlebar(HWND hwnd, BOOL dark);
 void   xp_set_control_dark_theme(HWND hwnd, BOOL dark);
+int    xp_dwm_flush(void);
 BOOL   xp_alpha_fill_rect(HDC hdc, const RECT* rc, COLORREF color, BYTE alpha);
 BOOL   xp_alpha_blit_premul(HDC dst, int dx, int dy, int w, int h, HDC src, int sx, int sy);
 

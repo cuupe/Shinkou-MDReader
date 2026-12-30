@@ -126,6 +126,13 @@ typedef struct DocLayout {
 void   layout_init(DocLayout* lo);
 void   layout_free(DocLayout* lo);
 
+/* Compute content column origin & width for a given viewport & wide mode */
+void   layout_compute_metrics(const FontCache* fc, int viewport_w, int wide_mode,
+                              int* out_content_x, int* out_content_w);
+
+/* Fast O(N) horizontal-only shift when viewport_w changes but content_w is unchanged */
+void   layout_shift_x(DocLayout* lo, int new_viewport_w, int new_content_x);
+
 /* Recompute complete document layout for given viewport width & font cache */
 void   layout_build(DocLayout* lo, MdDoc* doc, HDC hdc, FontCache* fc,
                     int viewport_w, int wide_mode);

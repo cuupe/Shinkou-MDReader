@@ -43,6 +43,7 @@ static const char* const I18N_KEYS[STR_COUNT] = {
     "view_expand_all",
     "view_wide",
     "view_source",
+    "view_smooth_scroll",
     "view_theme_light",
     "view_theme_dark",
     "view_theme_sepia",
@@ -258,7 +259,7 @@ static const char* const I18N_KEYS[STR_COUNT] = {
 /* 简体中文 (zh-CN) */
 static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.5.0 - 内置示例",
+    L"Shinkou MDReader v2.5.1 - 内置示例",
     L"内置功能示例（拖拽 .md 文件或按 Ctrl+O 打开）",
     L"未命名.md",
 
@@ -298,6 +299,7 @@ static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
     L"全部展开目录",
     L"宽屏阅读模式(&W)\tCtrl+W",
     L"原始源码视图(&S)\tCtrl+U",
+    L"平滑滚动(&M)",
     L"主题：浅色 (Light)",
     L"主题：深色 (Dark)",
     L"主题：护眼纸感 (Sepia)",
@@ -371,12 +373,12 @@ static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
     L"已导出语言包模板文件，编辑后可通过“语言 -> 加载外部语言包”加载。",
     L"已扫描并加载外部字体目录中的字体。",
     L"关于 Shinkou MDReader",
-    L"Shinkou MDReader  v2.5.0\r\n"
+    L"Shinkou MDReader  v2.5.1\r\n"
     L"跨时代原生高性能 Markdown 阅读与编辑器\r\n"
     L"====================================================\r\n\r\n"
     L"【软件信息】\r\n"
     L"  名称：Shinkou MDReader\r\n"
-    L"  版本：v2.5.0 (Build 2.5.0.0)\r\n"
+    L"  版本：v2.5.1 (Build 2.5.1.0)\r\n"
     L"  架构：纯 C + Zero-CRT (/NODEFAULTLIB)，无外部运行库依赖\r\n"
     L"  兼容：Windows XP (SP0/SP2/SP3, 5.01 IA-32) 至 Windows 11\r\n"
     L"  渲染：双缓冲视口虚拟化原生 Win32 GDI + 原生二维 TeX 数学引擎\r\n"
@@ -549,7 +551,7 @@ static const WCHAR* const STR_ZH_CN[STR_COUNT] = {
 /* 繁體中文 (zh-TW) */
 static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.5.0 - 內建範例",
+    L"Shinkou MDReader v2.5.1 - 內建範例",
     L"內建功能範例（拖曳 .md 檔案或按 Ctrl+O 開啟）",
     L"未命名.md",
 
@@ -589,6 +591,7 @@ static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
     L"全部展開目錄",
     L"寬螢幕閱讀模式(&W)\tCtrl+W",
     L"原始碼檢視(&S)\tCtrl+U",
+    L"平滑捲動(&M)",
     L"主題：淺色 (Light)",
     L"主題：深色 (Dark)",
     L"主題：護眼紙感 (Sepia)",
@@ -662,12 +665,12 @@ static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
     L"已匯出語言包範本檔案。",
     L"已掃描並載入外部字型資料夾中的字型。",
     L"關於 Shinkou MDReader",
-    L"Shinkou MDReader  v2.5.0\r\n"
+    L"Shinkou MDReader  v2.5.1\r\n"
     L"跨時代原生高效能 Markdown 閱讀與編輯器\r\n"
     L"====================================================\r\n\r\n"
     L"【軟體資訊】\r\n"
     L"  名稱：Shinkou MDReader\r\n"
-    L"  版本：v2.5.0 (Build 2.5.0.0)\r\n"
+    L"  版本：v2.5.1 (Build 2.5.1.0)\r\n"
     L"  架構：純 C + Zero-CRT (/NODEFAULTLIB)，零外部執行階段相依\r\n"
     L"  相容：Windows XP (SP0/SP2/SP3, 5.01 IA-32) 至 Windows 11\r\n"
     L"  渲染：雙緩衝視埠虛擬化原生 GDI + 原生二維 TeX 數學引擎\r\n\r\n"
@@ -833,7 +836,7 @@ static const WCHAR* const STR_ZH_TW[STR_COUNT] = {
 /* English (en-US) */
 static const WCHAR* const STR_EN_US[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.5.0 - Built-in Showcase",
+    L"Shinkou MDReader v2.5.1 - Built-in Showcase",
     L"Built-in Showcase (Drop a .md file or press Ctrl+O)",
     L"Untitled.md",
 
@@ -873,6 +876,7 @@ static const WCHAR* const STR_EN_US[STR_COUNT] = {
     L"Expand All Headings",
     L"&Wide Reading Mode\tCtrl+W",
     L"Raw &Source View\tCtrl+U",
+    L"Smooth Sc&rolling",
     L"Theme: &Light",
     L"Theme: &Dark",
     L"Theme: &Sepia",
@@ -946,12 +950,12 @@ static const WCHAR* const STR_EN_US[STR_COUNT] = {
     L"Language template exported successfully.",
     L"Scanned and loaded custom fonts from fonts\\ directory.",
     L"About Shinkou MDReader",
-    L"Shinkou MDReader  v2.5.0\r\n"
+    L"Shinkou MDReader  v2.5.1\r\n"
     L"Fast Native Markdown Reader & Editor for Windows XP - Windows 11\r\n"
     L"====================================================\r\n\r\n"
     L"[Application Info]\r\n"
     L"  Product : Shinkou MDReader\r\n"
-    L"  Version : v2.5.0 (Build 2.5.0.0)\r\n"
+    L"  Version : v2.5.1 (Build 2.5.1.0)\r\n"
     L"  Runtime : Pure C + Zero-CRT (/NODEFAULTLIB), zero external DLLs\r\n"
     L"  OS      : Windows XP (SP0/SP2/SP3, 5.01 IA-32) through Windows 11\r\n"
     L"  Engine  : Virtualized Double-Buffered Win32 GDI + Native 2D TeX Math\r\n\r\n"
@@ -1122,7 +1126,7 @@ static const WCHAR* const STR_EN_US[STR_COUNT] = {
 /* 日本語 (ja-JP) */
 static const WCHAR* const STR_JA_JP[STR_COUNT] = {
     L"Shinkou MDReader",
-    L"Shinkou MDReader v2.5.0 - 内蔵デモ",
+    L"Shinkou MDReader v2.5.1 - 内蔵デモ",
     L"内蔵デモ（.md ファイルをドロップまたは Ctrl+O で開く）",
     L"無題.md",
 
@@ -1162,6 +1166,7 @@ static const WCHAR* const STR_JA_JP[STR_COUNT] = {
     L"見出しをすべて展開",
     L"ワイド表示モード(&W)\tCtrl+W",
     L"ソース表示(&S)\tCtrl+U",
+    L"スムーズスクロール(&M)",
     L"テーマ：ライト (Light)",
     L"テーマ：ダーク (Dark)",
     L"テーマ：セピア (Sepia)",
@@ -1235,12 +1240,12 @@ static const WCHAR* const STR_JA_JP[STR_COUNT] = {
     L"言語パックテンプレートを出力しました。",
     L"fonts\\ フォルダからカスタムフォントを読み込みました。",
     L"Shinkou MDReader について",
-    L"Shinkou MDReader  v2.5.0\r\n"
+    L"Shinkou MDReader  v2.5.1\r\n"
     L"Windows XP ～ Windows 11 対応 高速ネイティブ Markdown リーダー＆エディタ\r\n"
     L"====================================================\r\n\r\n"
     L"【ソフトウェア情報】\r\n"
     L"  製品名：Shinkou MDReader\r\n"
-    L"  バージョン：v2.5.0 (Build 2.5.0.0)\r\n"
+    L"  バージョン：v2.5.1 (Build 2.5.1.0)\r\n"
     L"  構成：純 C + Zero-CRT (/NODEFAULTLIB)、外部ランタイム不要\r\n"
     L"  対応 OS：Windows XP (SP0/SP2/SP3, 5.01 IA-32) ～ Windows 11\r\n"
     L"  描画：仮想化ダブルバッファ GDI + ネイティブ 2D TeX 数式レンダラ\r\n\r\n"

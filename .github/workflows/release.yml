@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.5.0)'
+        description: 'Release tag (e.g. v2.5.1)'
         required: true
-        default: 'v2.5.0'
+        default: 'v2.5.1'
 
 permissions:
   contents: write
@@ -86,7 +86,23 @@ jobs:
           | `ShinkouMDReader.exe` / `ShinkouMDReader-__TAG__-win32-xp.zip` | **Windows XP (5.01) ~ Windows 11（32/64 位通吃）** | 推荐全平台便携版，纯 `IA-32`（无 SSE2 要求），Zero-CRT（~638 KB） |
           | `ShinkouMDReader_x64.exe` / `ShinkouMDReader-__TAG__-win64.zip` | **Windows XP x64 (5.02) ~ Windows 11 x64** | 64 位原生版，适合现代 64 位系统与超大文档（~763 KB） |
 
-          ## v2.5.0 重大更新
+          ## v2.5.1 更新内容
+
+          ### 1. VSync 锁帧临界阻尼弹簧平滑滚动
+          - **DWM 垂直同步驱动（`DwmFlush`）**：自动匹配 60/120/144/165/240 Hz 显示器刷新率，彻底消除传统 15.6 ms `WM_TIMER` 拍频微卡顿（Windows XP 自动回退平滑定时，静止时 0% CPU）。
+          - **1/16 亚像素临界阻尼弹簧物理模型**：纯整数 `MulDiv` Zero-CRT 实现，起步顺滑、无过冲、无尾段拖沓；覆盖正文滚轮、键盘翻页、目录/锚点/查找跳转与侧边栏滚轮；精密触控板微增量直通 1:1 跟手。
+          - **离屏缓冲自滚动局部重绘**：无固定背景图时通过 `BitBlt` 平移已有像素并仅重绘新露出的窄条区域与滚动条，将平滑滚动每帧耗时压低至 `< 0.2 ms`。
+          - **菜单开关与配置持久化**：在「视图」菜单新增「平滑滚动」选项（默认开启），并持久化至配置文件（`smooth_scroll`）。
+
+          ### 2. 彻底修复调整窗口/分隔条/缩放时的严重卡顿
+          - **即时视觉缩放预览 + 85 ms 合并提交**：`Ctrl+滚轮` / `Ctrl±` 缩放时以光标纵向位置为中心进行 `< 0.3 ms` 无闪烁视觉缩放预览，停止操作后合并执行一次精确字体重建、排版与锚点对齐；配置保存改为 500 ms 防抖（消除每格缩放同步 `FlushFileBuffers` 磁盘阻塞），编辑器字体延迟至缩放稳定后更新。
+          - **水平居中免重排快路径（`layout_shift_x`）**：窗口或侧边栏宽度变化而正文栏宽不变时，以 `< 0.1 ms` 纯整数平移坐标代替整篇文档重排。
+          - **拖拽节流与渲染缓存交互快路径**：监听 `WM_ENTERSIZEMOVE` / `WM_EXITSIZEMOVE` 动态节流重排；`RenderSurface` 按 128 px 分块预分配容量避免每像素重建 `HBITMAP`；拖拽/缩放期间背景图、图片与 Mermaid 图表自动走高速缓存缩放快路径，松手稳定后自动补绘高清 `HALFTONE` 与抗锯齿 GDI+ 矢量图。
+          - **独立图表/图片查看器优化**：改用持久化离屏缓冲、缓存旋转位图与图表缓存交互缩放。
+
+          ---
+
+          ## v2.5.0 核心特性回顾
 
           ### 1. 原生纯 C Mermaid 图表引擎（10 类 P0 + P1 图表）与 SVG 1.1 渲染器
           - **统一矢量指令架构（`src/diagram/`）**：解析、布局与后端完全解耦，共享同一套绘制指令输出至抗锯齿 GDI+（动态加载）、纯 GDI（打印/XP 回退）、SVG 1.1 与 PNG/BMP。

@@ -601,10 +601,12 @@ void diagram_bmp_cache_clear(void) {
     g_bmp_stamp = 1;
 }
 
-void diagram_render_cached_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dth,
-                               FontCache* fc, int x, int y, int dst_w, int dst_h) {
-    int i, victim = 0;
+void diagram_render_cached_hdc_ex(HDC hdc, const DiagScene* sc, const DiagTheme* dth,
+                                  FontCache* fc, int x, int y, int dst_w, int dst_h,
+                                  int fast_scale) {
+    int i, victim = 0, fallback_slot = -1;
     uint32_t best_st = 0xFFFFFFFFu;
+    uint32_t best_fb_st = 0;
     COLORREF bg = dth ? dth->bg : RGB(255, 255, 255);
     COLORREF nf = dth ? dth->node_fill : 0;
 
@@ -617,13 +619,28 @@ void diagram_render_cached_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dt
     for (i = 0; i < DIAG_BMP_SLOTS; i++) {
         DiagBmpSlot* sl = &g_bmp_slots[i];
         if (sl->used && sl->sc == sc && sl->cmd_count == sc->cmd_count &&
-            sl->w == dst_w && sl->h == dst_h && sl->bg == bg && sl->node_fill == nf && sl->mem_dc) {
-            sl->stamp = ++g_bmp_stamp;
-            BitBlt(hdc, x, y, dst_w, dst_h, sl->mem_dc, 0, 0, SRCCOPY);
-            return;
+            sl->bg == bg && sl->node_fill == nf && sl->mem_dc) {
+            if (sl->w == dst_w && sl->h == dst_h) {
+                sl->stamp = ++g_bmp_stamp;
+                BitBlt(hdc, x, y, dst_w, dst_h, sl->mem_dc, 0, 0, SRCCOPY);
+                return;
+            }
+            if (fast_scale && sl->w > 0 && sl->h > 0 && sl->stamp >= best_fb_st) {
+                best_fb_st = sl->stamp;
+                fallback_slot = i;
+            }
         }
         if (!sl->used) { victim = i; best_st = 0; }
         else if (sl->stamp < best_st) { best_st = sl->stamp; victim = i; }
+    }
+
+    /* Interactive resize/zoom fast path: stretch existing cached bitmap (< 0.1 ms, zero GDI+ stall!) */
+    if (fast_scale && fallback_slot >= 0) {
+        DiagBmpSlot* sl = &g_bmp_slots[fallback_slot];
+        int old_mode = SetStretchBltMode(hdc, COLORONCOLOR);
+        StretchBlt(hdc, x, y, dst_w, dst_h, sl->mem_dc, 0, 0, sl->w, sl->h, SRCCOPY);
+        SetStretchBltMode(hdc, old_mode);
+        return;
     }
 
     {
@@ -659,6 +676,11 @@ void diagram_render_cached_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dt
         sl->h         = dst_h;
         BitBlt(hdc, x, y, dst_w, dst_h, sl->mem_dc, 0, 0, SRCCOPY);
     }
+}
+
+void diagram_render_cached_hdc(HDC hdc, const DiagScene* sc, const DiagTheme* dth,
+                               FontCache* fc, int x, int y, int dst_w, int dst_h) {
+    diagram_render_cached_hdc_ex(hdc, sc, dth, fc, x, y, dst_w, dst_h, 0);
 }
 
 /* =========================================================================

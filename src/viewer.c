@@ -1,7 +1,10 @@
 #include "viewer.h"
+#include "render.h"
 #include "diagram/diagram.h"
 #include "i18n.h"
 #include <commdlg.h>
+
+#define TIMER_VIEWER_SETTLE 1
 
 /* =========================================================================
  * Interactive Diagram & Image Viewer Window (Pure Win32 GDI, Zero-CRT)
@@ -46,7 +49,15 @@ typedef struct ViewerState {
     int       img_w;
     int       img_h;
     int       rot_quad; /* 0, 1, 2, 3 (* 90 deg clockwise) */
+    HBITMAP   rot_cache_bmp;
+    int       rot_cache_quad;
+    int       rot_cache_w;
+    int       rot_cache_h;
     WCHAR     img_path[MAX_PATH];
+
+    /* Persistent offscreen surface & interactive fast-scale state */
+    RenderSurface surf;
+    int       fast_zoom;
 
     /* Viewport transform */
     int       zoom_pct; /* 25..600 */
@@ -318,17 +329,13 @@ static LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 RECT rc;
                 int w, h;
                 HDC mem;
-                HBITMAP bmp;
-                HGDIOBJ ob;
                 GetClientRect(hwnd, &rc);
                 w = rc.right - rc.left;
                 h = rc.bottom - rc.top;
                 if (w < 1) w = 1;
                 if (h < 1) h = 1;
 
-                mem = CreateCompatibleDC(hdc);
-                bmp = CreateCompatibleBitmap(hdc, w, h);
-                ob  = SelectObject(mem, bmp);
+                mem = render_surface_begin(&v->surf, hdc, w, h);
 
                 /* Fill canvas background */
                 SetBkColor(mem, v->theme.bg);
@@ -349,25 +356,37 @@ static LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                         RECT card = { v->pan_x - 1, v->pan_y - 1, v->pan_x + dw + 1, v->pan_y + dh + 1 };
                         SetBkColor(mem, v->dth.bg);
                         ExtTextOutW(mem, 0, 0, ETO_OPAQUE, &card, NULL, 0, NULL);
-                        diagram_render_hdc(mem, &v->scene, &v->dth, &v->fc, v->pan_x, v->pan_y, dw, dh, 0);
+                        diagram_render_cached_hdc_ex(mem, &v->scene, &v->dth, &v->fc,
+                                                     v->pan_x, v->pan_y, dw, dh, v->fast_zoom);
                     } else if (v->img_bmp) {
                         HBITMAP use_bmp = v->img_bmp;
                         int sw = v->img_w, sh = v->img_h;
-                        HBITMAP rot_bmp = NULL;
                         HDC idc;
                         HGDIOBJ oib;
                         if (v->rot_quad != 0) {
-                            rot_bmp = make_rotated_bitmap(mem, v->img_bmp, v->img_w, v->img_h, v->rot_quad, &sw, &sh);
-                            if (rot_bmp) use_bmp = rot_bmp;
+                            if (!v->rot_cache_bmp || v->rot_cache_quad != v->rot_quad) {
+                                if (v->rot_cache_bmp) { DeleteObject(v->rot_cache_bmp); v->rot_cache_bmp = NULL; }
+                                v->rot_cache_bmp = make_rotated_bitmap(mem, v->img_bmp, v->img_w, v->img_h,
+                                                                       v->rot_quad, &v->rot_cache_w, &v->rot_cache_h);
+                                v->rot_cache_quad = v->rot_quad;
+                            }
+                            if (v->rot_cache_bmp) {
+                                use_bmp = v->rot_cache_bmp;
+                                sw = v->rot_cache_w;
+                                sh = v->rot_cache_h;
+                            }
                         }
                         idc = CreateCompatibleDC(mem);
                         oib = SelectObject(idc, use_bmp);
-                        SetStretchBltMode(mem, HALFTONE);
-                        SetBrushOrgEx(mem, 0, 0, NULL);
+                        if (v->fast_zoom || v->dragging) {
+                            SetStretchBltMode(mem, COLORONCOLOR);
+                        } else {
+                            SetStretchBltMode(mem, HALFTONE);
+                            SetBrushOrgEx(mem, 0, 0, NULL);
+                        }
                         StretchBlt(mem, v->pan_x, v->pan_y, dw, dh, idc, 0, 0, sw, sh, SRCCOPY);
                         SelectObject(idc, oib);
                         DeleteDC(idc);
-                        if (rot_bmp) DeleteObject(rot_bmp);
                     }
                     RestoreDC(mem, saved);
                 }
@@ -417,14 +436,22 @@ static LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     SelectObject(mem, of);
                 }
 
-                BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, ob);
-                DeleteObject(bmp);
-                DeleteDC(mem);
+                render_surface_present(&v->surf, hdc, 0, 0, w, h);
             }
             EndPaint(hwnd, &ps);
             return 0;
         }
+
+        case WM_TIMER:
+            if (wp == TIMER_VIEWER_SETTLE && v) {
+                KillTimer(hwnd, TIMER_VIEWER_SETTLE);
+                if (v->fast_zoom) {
+                    v->fast_zoom = 0;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
+            break;
 
         case WM_MOUSEWHEEL:
             if (v) {
@@ -433,6 +460,8 @@ static LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 int step = (v->zoom_pct >= 200) ? 30 : 15;
                 ScreenToClient(hwnd, &pt);
                 viewer_set_zoom_at(v, v->zoom_pct + (delta > 0 ? step : -step), pt.x, pt.y);
+                v->fast_zoom = 1;
+                SetTimer(hwnd, TIMER_VIEWER_SETTLE, 140, NULL);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -512,6 +541,7 @@ static LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (v && v->dragging) {
                 v->dragging = 0;
                 ReleaseCapture();
+                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
 
@@ -541,10 +571,13 @@ static LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 0;
 
         case WM_DESTROY:
+            KillTimer(hwnd, TIMER_VIEWER_SETTLE);
             if (v) {
+                render_surface_free(&v->surf);
                 diagram_scene_free(&v->scene);
                 xp_free(v->diag_lang);
                 xp_free(v->diag_src);
+                if (v->rot_cache_bmp) DeleteObject(v->rot_cache_bmp);
                 if (v->img_bmp) DeleteObject(v->img_bmp);
                 font_cache_free(&v->fc);
                 xp_free(v);

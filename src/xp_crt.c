@@ -1105,6 +1105,29 @@ void xp_set_dark_titlebar(HWND hwnd, BOOL dark) {
     }
 }
 
+typedef HRESULT (WINAPI *PFN_DwmFlush)(void);
+typedef HRESULT (WINAPI *PFN_DwmIsCompositionEnabled)(BOOL*);
+
+int xp_dwm_flush(void) {
+    static int g_dwm_inited = 0;
+    static PFN_DwmFlush g_pfn_flush = NULL;
+    static PFN_DwmIsCompositionEnabled g_pfn_enabled = NULL;
+    if (!g_dwm_inited) {
+        HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+        g_dwm_inited = 1;
+        if (hDwm) {
+            g_pfn_flush   = (PFN_DwmFlush)GetProcAddress(hDwm, "DwmFlush");
+            g_pfn_enabled = (PFN_DwmIsCompositionEnabled)GetProcAddress(hDwm, "DwmIsCompositionEnabled");
+        }
+    }
+    if (g_pfn_flush) {
+        BOOL enabled = TRUE;
+        if (g_pfn_enabled && FAILED(g_pfn_enabled(&enabled))) enabled = FALSE;
+        if (enabled && SUCCEEDED(g_pfn_flush())) return 1;
+    }
+    return 0;
+}
+
 typedef HRESULT (WINAPI *PFN_SetWindowTheme)(HWND, LPCWSTR, LPCWSTR);
 
 void xp_set_control_dark_theme(HWND hwnd, BOOL dark) {
